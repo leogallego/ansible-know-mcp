@@ -338,6 +338,32 @@ class TestValidateInstallPath:
         result = validate_install_path(str(tmp_path / "a" / ".." / "b"))
         assert ".." not in str(result)
 
+    def test_rejects_canonical_target_of_sensitive_alias(self, tmp_path, monkeypatch):
+        protected = tmp_path / "protected"
+        protected.mkdir()
+        alias = tmp_path / "alias"
+        alias.symlink_to(protected, target_is_directory=True)
+        monkeypatch.setattr("ansible_know.validation._SENSITIVE_PREFIXES", (str(alias),))
+
+        with pytest.raises(ValidationError, match="system directories"):
+            validate_install_path(str(protected / "skills"))
+
+    def test_rejects_alias_to_sensitive_target(self, tmp_path, monkeypatch):
+        protected = tmp_path / "protected"
+        protected.mkdir()
+        alias = tmp_path / "alias"
+        alias.symlink_to(protected, target_is_directory=True)
+        monkeypatch.setattr("ansible_know.validation._SENSITIVE_PREFIXES", (str(protected),))
+
+        with pytest.raises(ValidationError, match="system directories"):
+            validate_install_path(str(alias / "skills"))
+
+    def test_allows_similarly_named_sibling(self, tmp_path, monkeypatch):
+        protected = tmp_path / "protected"
+        monkeypatch.setattr("ansible_know.validation._SENSITIVE_PREFIXES", (str(protected),))
+        sibling = tmp_path / "protected-skills"
+        assert validate_install_path(str(sibling)) == sibling.resolve()
+
 
 class TestValidatePathContainment:
     def test_valid_child(self, tmp_path):
