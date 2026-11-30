@@ -2031,10 +2031,16 @@ async def resource_skill_content(skill_name: str) -> str:
 @mcp.resource(
     "galaxy://installed",
     name="Installed Collections",
-    description="List collections installed across all active sessions",
+    description="List the local default workspace's collections; HTTP reads return an empty object",
 )
-def resource_installed_collections() -> str:
-    installed = _session_manager.all_installed_collections if _session_manager else {}
+async def resource_installed_collections() -> str:
+    """Never expose other handles through a resource with no handle argument."""
+    if not _is_local_request() or _session_manager is None:
+        return "{}"
+    state = await _session_manager.get_existing(DEFAULT_HANDLE)
+    if state is None:
+        return "{}"
+    installed = await run_in_executor(state.collection_manager.list_installed)
     return json.dumps(installed, indent=2)
 
 

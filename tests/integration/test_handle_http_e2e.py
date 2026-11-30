@@ -110,8 +110,9 @@ def _fake_run_ansible_doc(*args, collections_path=None, timeout=60):
 
 
 @pytest.fixture
-def _patched_server_state():
+def _patched_server_state(monkeypatch):
     """Process-global patches so the threaded HTTP server honors them too."""
+    monkeypatch.setenv("ANSIBLE_KNOW_SKIP_UPDATE_CHECK", "1")
     with (
         patch(
             "ansible_know.collections.CollectionManager.ensure_collection",
@@ -160,6 +161,12 @@ async def test_real_http_two_clients_isolated_and_reconnect(_patched_server_stat
         assert h1 != h2
         assert h1 != "default"
         assert h2 != "default"
+
+        # Resources have no handle channel: HTTP listing must reveal neither
+        # client's collections, even after both clients installed something.
+        for client in (c1, c2):
+            resources = await client.read_resource("galaxy://installed")
+            assert json.loads(resources[0].text) == {}
 
         # c2's workspace never ensured community.general — it must not see it.
         miss_res = await c2.call_tool(

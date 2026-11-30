@@ -59,6 +59,7 @@ jobs:
       - name: Run deterministic ansible-doc and MCP integration tests
         run: >-
           uv run pytest tests/integration/test_ansible_doc.py tests/integration/test_mcp_e2e.py
+          tests/integration/test_handle_http_e2e.py
           -v --run-integration -m 'not network' --junitxml=test-results/integration.xml
 
       - name: Summarize deterministic results

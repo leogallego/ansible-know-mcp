@@ -295,7 +295,7 @@ Published CoP site (citation only, not a fetch_doc URL): https://redhat-cop.gith
 |-----|-------------|
 | `skills://list` | List all generated skill packages |
 | `skills://{skill_name}` | Read a skill's SKILL.md content by FQCN |
-| `galaxy://installed` | List collections installed in this session |
+| `galaxy://installed` | Local stdio: default workspace collections only. HTTP: `{}` (no cross-client listing) |
 | `galaxy://servers` | List configured Galaxy servers (names, URLs, auth types — never credentials) |
 | `server://version` | Installed and latest version info with upgrade status |
 | `docs://sources` | List configured documentation manifest sources |

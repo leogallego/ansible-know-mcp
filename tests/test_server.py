@@ -1462,7 +1462,7 @@ class TestResourceFunctions:
         result = await resource_skill_content("../../etc/passwd")
         assert "invalid" in result.lower() or "expected" in result.lower()
 
-    def test_resource_installed_collections_empty(self):
+    async def test_resource_installed_collections_empty(self):
         import ansible_know.server as srv
         from ansible_know.collections import CollectionManager
         from ansible_know.state import SessionManager, SharedState
@@ -1472,23 +1472,44 @@ class TestResourceFunctions:
         old = srv._session_manager
         try:
             srv._session_manager = sessions
-            result = json.loads(srv.resource_installed_collections())
+            result = json.loads(await srv.resource_installed_collections())
         finally:
             srv._session_manager = old
         assert result == {}
+        assert sessions.session_count == 0
 
-    def test_resource_installed_collections_with_data(self):
+    async def test_resource_installed_collections_with_data(self, monkeypatch):
+        import ansible_know.server as srv
+        from ansible_know.collections import CollectionManager
+        from ansible_know.state import DEFAULT_HANDLE, SessionManager, SharedState
+
+        sessions = SessionManager(SharedState(), collection_factory=CollectionManager)
+        local = await sessions.get_or_create(DEFAULT_HANDLE)
+        local.collection_manager._installed["netbox.netbox"] = "4.1.0"
+        remote = await sessions.get_or_create("a" * 32)
+        remote.collection_manager._installed["private.collection"] = "5.0.0"
+        monkeypatch.setattr(srv, "_session_manager", sessions)
+        _patch_local(monkeypatch, True)
+
+        assert json.loads(await srv.resource_installed_collections()) == {"netbox.netbox": "4.1.0"}
+
+    async def test_resource_installed_collections_remote_is_guarded(self, monkeypatch):
         import ansible_know.server as srv
 
-        mock_manager = MagicMock()
-        mock_manager.all_installed_collections = {"netbox.netbox": "4.1.0", "ansible.utils": "5.0.0"}
-        old = srv._session_manager
-        try:
-            srv._session_manager = mock_manager
-            result = json.loads(srv.resource_installed_collections())
-        finally:
-            srv._session_manager = old
-        assert result == {"netbox.netbox": "4.1.0", "ansible.utils": "5.0.0"}
+        sessions = MagicMock()
+        sessions.all_installed_collections = {"private.collection": "1.0"}
+        sessions.get_existing = AsyncMock()
+        monkeypatch.setattr(srv, "_session_manager", sessions)
+        _patch_local(monkeypatch, False)
+
+        assert json.loads(await srv.resource_installed_collections()) == {}
+        sessions.get_existing.assert_not_awaited()
+
+    async def test_resource_installed_collections_without_lifespan(self, monkeypatch):
+        import ansible_know.server as srv
+
+        monkeypatch.setattr(srv, "_session_manager", None)
+        assert json.loads(await srv.resource_installed_collections()) == {}
 
     def test_resource_doc_sources(self):
         from ansible_know.server import resource_doc_sources

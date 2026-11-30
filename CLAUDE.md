@@ -76,7 +76,7 @@ src/ansible_know/
 |-----|-------------|
 | `skills://list` | List all generated skill packages |
 | `skills://{skill_name}` | Read a skill's SKILL.md by FQCN |
-| `galaxy://installed` | List collections installed in this session |
+| `galaxy://installed` | Local default workspace only; HTTP reads return `{}` to preserve client isolation |
 | `galaxy://servers` | List configured Galaxy servers with auth type |
 | `server://version` | Installed/latest version info with upgrade status |
 | `docs://sources` | List configured doc manifest sources |

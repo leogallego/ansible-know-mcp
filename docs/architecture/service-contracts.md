@@ -378,6 +378,12 @@ Module-level references `_shared_state` and `_session_manager` in `server.py`
 are write-once at lifespan startup for resource handlers (which don't receive
 `Context`).
 
+`galaxy://installed` is guarded by fail-closed per-request transport detection:
+HTTP/unknown transport reads return `{}`. Proven-local reads inspect only the
+already-existing `DEFAULT_HANDLE` workspace via `get_existing()` and dispatch
+collection listing through `run_in_executor()`. Resource reads never create
+state or enumerate the cross-handle `all_installed_collections` union (#263).
+
 Additional module-level caches:
 
 | Module | State Variables | Thread Safety |
