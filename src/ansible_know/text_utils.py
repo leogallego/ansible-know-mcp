@@ -37,7 +37,9 @@ _ASCIIDOC_ADMONITION_LABELS = {
     "WARNING": "Warning",
     "IMPORTANT": "Important",
 }
-_PERMALINK_RE = re.compile(r"\s*\[[¶]\]\(#[^)]*(?:\s*\"[^\"]*\")?\)")
+_PERMALINK_RE = re.compile(r"[ \t]*(?:\[[¶]\]\([^)\n]*#[^)\n]*\)|[¶])[ \t]*$")
+_HEADING_RE = re.compile(r"^#{1,6}[ \t]+")
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
 def clean_rtd_markdown(raw: str) -> tuple[str, str]:
@@ -54,16 +56,28 @@ def clean_rtd_markdown(raw: str) -> tuple[str, str]:
             lines[i] = ""
             break
 
+    fence = ""
+    for i, line in enumerate(lines):
+        marker = _FENCE_RE.match(line)
+        if marker:
+            delimiter, trailing = marker.groups()
+            if not fence:
+                fence = delimiter
+            elif delimiter[0] == fence[0] and len(delimiter) >= len(fence) and not trailing.strip():
+                fence = ""
+            continue
+        if not fence and _HEADING_RE.match(line):
+            lines[i] = _PERMALINK_RE.sub("", line)
+
     text = "\n".join(lines)
 
     match = _H1_RE.search(text)
     if match:
         text = text[match.start():]
-        title = _PERMALINK_RE.sub("", match.group(1)).strip()
+        title = match.group(1).strip()
     else:
         title = ""
 
-    text = _PERMALINK_RE.sub("", text)
     text = _EXCESS_BLANKS_RE.sub("\n\n", text)
     return text.strip(), title
 
