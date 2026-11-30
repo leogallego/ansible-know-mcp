@@ -325,6 +325,8 @@ url = https://galaxy.ansible.com/api/
 ```
 
 - Token auth, basic auth, and per-server TLS verification
+- SSO `auth_url` must use HTTPS, even when certificate verification is disabled.
+  Token exchange does not follow redirects; configure the final token endpoint.
 - `search_collections` queries all configured servers in parallel, merging results with source attribution
 - `get_module_doc` / `get_role_doc` Galaxy fallback tries servers in priority order
 - Public Galaxy is appended as a final fallback; opt out with `ANSIBLE_KNOW_NO_PUBLIC_GALAXY=1`
