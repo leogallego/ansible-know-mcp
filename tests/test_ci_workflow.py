@@ -1,5 +1,6 @@
 """Regression coverage for truthful CI selection, reporting, and E2E assertions."""
 
+import re
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -9,6 +10,16 @@ import yaml
 from scripts.report_test_results import summarize
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_workflow_actions_are_immutable_commit_pins():
+    for path in (ROOT / ".github/workflows").glob("*.yml"):
+        workflow = yaml.safe_load(path.read_text())
+        for job in workflow["jobs"].values():
+            for step in job.get("steps", []):
+                action = step.get("uses", "")
+                if action and not action.startswith("./"):
+                    assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", action), (path, action)
 
 
 def test_deterministic_and_network_ci_are_separate():
