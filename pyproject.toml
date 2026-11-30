@@ -51,10 +51,12 @@ packages = ["src/ansible_know"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["src"]
 markers = [
     "integration: opt-in tests that hit real ansible-doc or Galaxy API (deselect with '-m not integration')",
+    "network: integration tests that call external services (deselect with '-m not network')",
 ]
 
 [tool.ruff]

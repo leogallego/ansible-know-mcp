@@ -9,7 +9,9 @@ Run with: pytest --run-integration tests/integration/test_mcp_e2e.py -v
 from __future__ import annotations
 
 import json
+from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from ansible_know.server import mcp
@@ -18,10 +20,31 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def client():
+async def client(tmp_path, monkeypatch, request):
     """Create a FastMCP test client connected to the server."""
     from fastmcp import Client
 
+    import ansible_know.docs as docs
+    from ansible_know.cache import BoundedCache
+    from ansible_know.galaxy_config import GalaxyServerConfig
+
+    monkeypatch.setenv("ANSIBLE_KNOW_SKIP_UPDATE_CHECK", "1")
+    monkeypatch.setenv("ANSIBLE_CONFIG", str(tmp_path / "ansible.cfg"))
+    monkeypatch.delenv("ANSIBLE_KNOW_DOC_SOURCES", raising=False)
+    monkeypatch.delenv("ANSIBLE_KNOW_SKILLS_PATH", raising=False)
+    monkeypatch.setattr("ansible_know.config.SKILLS_DIR", tmp_path / "skills")
+    monkeypatch.setattr("ansible_know.collection_manifest.SKILLS_DIR", tmp_path / "skills")
+    monkeypatch.setattr(
+        "ansible_know.galaxy_config.load_galaxy_servers",
+        lambda: [GalaxyServerConfig(name="public", url="https://galaxy.ansible.com")],
+    )
+    monkeypatch.setattr(docs, "_page_cache", BoundedCache(max_size=100))
+    monkeypatch.setattr(docs, "_manifest_cache", BoundedCache(max_size=50))
+    if request.node.get_closest_marker("network") is None:
+        monkeypatch.setattr(
+            httpx.AsyncClient, "request",
+            AsyncMock(side_effect=AssertionError("Unexpected external HTTP in deterministic E2E test")),
+        )
     async with Client(mcp) as c:
         yield c
 
@@ -70,15 +93,15 @@ class TestDiscoveryTools:
         assert dest_param["required"] is True
         assert dest_param["type"] == "path"
 
+    @pytest.mark.network
     async def test_get_module_doc_galaxy_fallback(self, client):
         result = await client.call_tool(
             "get_module_doc", {"module_name": "junipernetworks.junos.junos_config"},
         )
-        data = _extract_data(result)
-        if "error" not in data:
-            assert data["module_name"] == "junipernetworks.junos.junos_config"
-            assert data["doc_source"] == "galaxy"
-            assert data.get("doc_version")
+        data = _assert_success(result)
+        assert data["module_name"] == "junipernetworks.junos.junos_config"
+        assert data["doc_source"] == "galaxy"
+        assert data.get("doc_version")
 
     async def test_get_module_doc_invalid_fqcn(self, client):
         result = await client.call_tool(
@@ -113,6 +136,7 @@ class TestDiscoveryTools:
         assert "error" in data
 
 
+@pytest.mark.network
 class TestFetchDoc:
     """Test the fetch_doc tool against live docs.ansible.com."""
 
@@ -121,7 +145,7 @@ class TestFetchDoc:
             "fetch_doc",
             {"url": "https://docs.ansible.com/projects/ansible/latest/getting_started/basic_concepts.html"},
         )
-        data = _extract_data(result)
+        data = _assert_success(result)
         assert "content" in data
         assert "title" in data
         assert "tokens" in data
@@ -135,10 +159,11 @@ class TestFetchDoc:
             "fetch_doc",
             {"url": "https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_intro.html"},
         )
-        data = _extract_data(result)
-        assert "[¶]" not in data.get("title", "")
-        assert "\\uf0c1" not in data.get("title", "")
-        assert "Permanent link" not in data.get("title", "")
+        data = _assert_success(result)
+        assert data["title"]
+        assert "[¶]" not in data["title"]
+        assert "\uf0c1" not in data["title"]
+        assert "Permanent link" not in data["title"]
 
     async def test_fetch_doc_content_no_permalink_artifacts(self, client):
         """Body content must not contain permalink markers."""
@@ -146,9 +171,11 @@ class TestFetchDoc:
             "fetch_doc",
             {"url": "https://docs.ansible.com/projects/lint/rules/"},
         )
-        data = _extract_data(result)
-        content = data.get("content", "")
+        data = _assert_success(result)
+        content = data["content"]
+        assert content
         assert "[¶]" not in content
+        assert "\uf0c1" not in content
         assert "Permanent link" not in content
 
     async def test_fetch_doc_max_tokens_exceeded(self, client):
@@ -226,6 +253,7 @@ class TestSearchDocsBehavior:
         for entry in data:
             assert "[¶]" not in entry.get("title", ""), f"Permalink in title: {entry['title']}"
 
+    @pytest.mark.network
     async def test_search_docs_ecosystem_sources(self, client):
         """All 6 doc sources should be loadable."""
         sources = ["ansible-core", "ansible-lint", "ansible-navigator",
@@ -258,6 +286,7 @@ class TestDocResources:
             assert "description" in info, f"Source {name} missing description"
 
 
+@pytest.mark.network
 class TestGalaxyTools:
     """Test Galaxy-facing tools."""
 
@@ -373,6 +402,7 @@ class TestGalaxyTools:
         assert "error" in data
 
 
+@pytest.mark.network
 class TestRoleTools:
     """Test the new role-specific tools."""
 
@@ -415,14 +445,15 @@ class TestRoleTools:
             },
         )
         text = _extract_text(result)
-        if "error" not in text.lower() or "unavailable" not in text.lower():
-            assert "timesync" in text.lower()
+        assert not result.is_error
+        assert isinstance(_extract_data(result), str)
+        assert text.startswith("---\n")
+        assert "timesync" in text.lower()
 
-            skill_dir = tmp_path / "fedora.linux_system_roles.timesync"
-            if skill_dir.exists():
-                assert (skill_dir / "SKILL.md").exists()
-                assert (skill_dir / "assets" / "playbook.yml").exists()
-                assert not (skill_dir / "scripts").exists()
+        skill_dir = tmp_path / "fedora-linux-system-roles" / "timesync"
+        assert (skill_dir / "SKILL.md").exists()
+        assert (skill_dir / "assets" / "playbook.yml").exists()
+        assert not (skill_dir / "scripts").exists()
 
     async def test_generate_role_skill_invalid_fqcn(self, client):
         result = await client.call_tool(
@@ -449,10 +480,13 @@ class TestSkillTools:
             },
         )
         text = _extract_text(result)
+        assert not result.is_error
+        assert isinstance(_extract_data(result), str)
+        assert text.startswith("---\n")
         assert "ansible.builtin.copy" in text
         assert "Copy files" in text
 
-        skill_dir = tmp_path / "ansible.builtin" / "copy"
+        skill_dir = tmp_path / "ansible-builtin" / "copy"
         assert (skill_dir / "SKILL.md").exists()
         assert (skill_dir / "scripts").exists() or (skill_dir / "assets").exists()
 
@@ -562,6 +596,7 @@ class TestInputValidation:
         assert isinstance(data, dict)
 
 
+@pytest.mark.network
 class TestErrorMessages:
     """Test that error messages don't leak sensitive paths."""
 
@@ -624,3 +659,12 @@ def _extract_text(result) -> str:
                 parts.append(item.text)
         return "\n".join(parts)
     return str(result)
+
+
+def _assert_success(result) -> dict:
+    """Reject transport/domain errors before testing success-only properties."""
+    data = _extract_data(result)
+    assert not getattr(result, "is_error", False), data
+    assert isinstance(data, dict), data
+    assert "error" not in data, data
+    return data

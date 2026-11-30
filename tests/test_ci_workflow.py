@@ -1,0 +1,72 @@
+"""Regression coverage for truthful CI selection, reporting, and E2E assertions."""
+
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+import yaml
+
+from scripts.report_test_results import summarize
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_deterministic_and_network_ci_are_separate():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    jobs = workflow["jobs"]
+    assert jobs["test"]["strategy"]["matrix"]["python-version"] == ["3.10", "3.11", "3.12", "3.13"]
+    deterministic = jobs["integration"]
+    assert not deterministic.get("continue-on-error", False)
+    assert any("-m 'not network'" in step.get("run", "") for step in deterministic["steps"])
+    assert not any(step.get("continue-on-error", False) for step in deterministic["steps"])
+    live = jobs["network"]
+    assert live["continue-on-error"] is True
+    assert "advisory" in live["name"]
+    assert any("-m network" in step.get("run", "") for step in live["steps"])
+    assert not any(step.get("continue-on-error", False) for step in live["steps"])
+    for job in (deterministic, live):
+        assert any("report_test_results.py" in step.get("run", "") and step.get("if") == "always()"
+                   for step in job["steps"])
+        assert any(step.get("uses", "").startswith("actions/upload-artifact@") and step.get("if") == "always()"
+                   for step in job["steps"])
+
+
+@pytest.mark.parametrize(("body", "failed", "expected"), [
+    ('<testcase name="ok"/>', False, "1 passed, 0 failed/errors"),
+    ('<testcase name="bad"><failure/></testcase>', True, "0 passed, 1 failed/errors"),
+    ('<testcase name="broken"><error/></testcase>', True, "0 passed, 1 failed/errors"),
+    ('<testcase name="skip"><skipped/></testcase>', True, "0 passed, 0 failed/errors, 1 skipped"),
+    ("", True, "NOT VERIFIED"),
+])
+def test_junit_summary_reflects_actual_outcome(tmp_path, body, failed, expected):
+    path = tmp_path / "junit.xml"
+    path.write_text(f"<testsuites><testsuite>{body}</testsuite></testsuites>")
+    report, unsuccessful = summarize(path, advisory=True)
+    assert unsuccessful is failed
+    assert expected in report
+    assert "advisory, non-gating" in report
+
+
+@pytest.mark.parametrize("content", [None, "not xml"])
+def test_missing_or_malformed_junit_is_not_clean(tmp_path, content):
+    path = tmp_path / "junit.xml"
+    if content is not None:
+        path.write_text(content)
+    report, unsuccessful = summarize(path)
+    assert unsuccessful is True
+    assert "not verified" in report
+
+
+@pytest.mark.parametrize(("class_name", "method"), [
+    ("TestDiscoveryTools", "test_get_module_doc_galaxy_fallback"),
+    ("TestFetchDoc", "test_fetch_doc_title_is_clean"),
+    ("TestFetchDoc", "test_fetch_doc_content_no_permalink_artifacts"),
+])
+async def test_live_success_assertions_reject_error_payloads(class_name, method):
+    from tests.integration import test_mcp_e2e
+
+    client = AsyncMock()
+    client.call_tool.return_value = {"error": "upstream unavailable"}
+    test = getattr(getattr(test_mcp_e2e, class_name)(), method)
+    with pytest.raises(AssertionError):
+        await test(client)
