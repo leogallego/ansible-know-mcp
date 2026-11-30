@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Nothing yet.
 
+## [0.11.1] - 2026-11-30
+
+### Changed
+
+- Removed author email from package metadata (`pyproject.toml`) — PyPI publishes `Author-email` publicly, where scrapers harvest it for spam/phishing. This and future releases carry name-only author metadata.
+
+### Added
+
+- CI guard in the publish workflow: the built wheel's `METADATA` is checked for email addresses and the release fails if any are present.
+
 ## [0.11.0] - 2026-11-03
 
 ### Changed
@@ -293,6 +303,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - OWASP security hardening: FQCN input validation, path traversal protection, error sanitization, output size limits, audit logging
 - 77 tests covering tools, parser, skills, docs, collection manifests, and security
 
+[0.11.1]: https://github.com/leogallego/ansible-know-mcp/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/leogallego/ansible-know-mcp/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/leogallego/ansible-know-mcp/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/leogallego/ansible-know-mcp/compare/v0.9.0...v0.9.1
