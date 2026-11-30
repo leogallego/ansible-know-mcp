@@ -7,7 +7,7 @@ import pytest
 
 from ansible_know.docs import fetch_cop_content
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.network]
 
 _COP_NAMING = (
     "https://raw.githubusercontent.com/redhat-cop/automation-good-practices"

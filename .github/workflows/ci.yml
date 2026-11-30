@@ -57,6 +57,7 @@ jobs:
         run: uv pip install ansible-core
 
       - name: Run deterministic ansible-doc and MCP integration tests
+        id: deterministic
         run: >-
           uv run pytest tests/integration/test_ansible_doc.py tests/integration/test_mcp_e2e.py
           tests/integration/test_handle_http_e2e.py
@@ -64,7 +65,7 @@ jobs:
 
       - name: Summarize deterministic results
         if: always()
-        run: python scripts/report_test_results.py test-results/integration.xml
+        run: python scripts/report_test_results.py test-results/integration.xml --outcome '${{ steps.deterministic.outcome }}'
 
       - name: Save deterministic test results
         if: always()
@@ -96,12 +97,15 @@ jobs:
       - name: Install ansible-core
         run: uv pip install ansible-core
       - name: Run live-network integration tests
+        id: live
         run: >-
           uv run pytest tests/integration/test_galaxy_api.py tests/integration/test_mcp_e2e.py
           -v --run-integration -m network --junitxml=test-results/network.xml
       - name: Summarize advisory results
         if: always()
-        run: python scripts/report_test_results.py test-results/network.xml --advisory
+        run: >-
+          python scripts/report_test_results.py test-results/network.xml
+          --advisory --outcome '${{ steps.live.outcome }}'
       - name: Save advisory test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

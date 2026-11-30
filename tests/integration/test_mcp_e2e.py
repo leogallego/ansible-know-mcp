@@ -29,7 +29,9 @@ async def client(tmp_path, monkeypatch, request):
     from ansible_know.galaxy_config import GalaxyServerConfig
 
     monkeypatch.setenv("ANSIBLE_KNOW_SKIP_UPDATE_CHECK", "1")
+    (tmp_path / "ansible.cfg").write_text("[defaults]\n", encoding="utf-8")
     monkeypatch.setenv("ANSIBLE_CONFIG", str(tmp_path / "ansible.cfg"))
+    monkeypatch.setenv("ANSIBLE_COLLECTIONS_PATH", str(tmp_path / "collections"))
     monkeypatch.delenv("ANSIBLE_KNOW_DOC_SOURCES", raising=False)
     monkeypatch.delenv("ANSIBLE_KNOW_SKILLS_PATH", raising=False)
     monkeypatch.setattr("ansible_know.config.SKILLS_DIR", tmp_path / "skills")
@@ -40,13 +42,16 @@ async def client(tmp_path, monkeypatch, request):
     )
     monkeypatch.setattr(docs, "_page_cache", BoundedCache(max_size=100))
     monkeypatch.setattr(docs, "_manifest_cache", BoundedCache(max_size=50))
+    blocker = None
     if request.node.get_closest_marker("network") is None:
-        monkeypatch.setattr(
-            httpx.AsyncClient, "request",
-            AsyncMock(side_effect=AssertionError("Unexpected external HTTP in deterministic E2E test")),
-        )
-    async with Client(mcp) as c:
-        yield c
+        blocker = AsyncMock(side_effect=AssertionError("Unexpected external HTTP in deterministic E2E test"))
+        monkeypatch.setattr(httpx.AsyncClient, "request", blocker)
+    try:
+        async with Client(mcp) as c:
+            yield c
+    finally:
+        if blocker is not None:
+            blocker.assert_not_awaited()
 
 
 class TestDiscoveryTools:
@@ -416,14 +421,12 @@ class TestRoleTools:
             "get_role_doc",
             {"role_name": "fedora.linux_system_roles.timesync"},
         )
-        data = _extract_data(result)
+        data = _assert_success(result)
         assert data["role_name"] == "fedora.linux_system_roles.timesync"
         assert data["content_type"] == "role"
-        assert data["doc_source"] in ("local", "galaxy_readme", "unavailable")
-
-        if data["doc_source"] == "galaxy_readme":
-            assert "entry_points" in data
-            assert "main" in data["entry_points"]
+        assert data["doc_source"] in ("local", "galaxy_readme")
+        assert data["short_description"]
+        assert data["entry_points"]["main"]
 
     async def test_get_role_doc_unavailable(self, client):
         result = await client.call_tool(
