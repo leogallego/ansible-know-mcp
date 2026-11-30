@@ -22,6 +22,15 @@ jobs:
       - name: Run tests
         run: uv run pytest tests/ -v
 
+      - name: Verify no email in package metadata
+        run: |
+          uv build
+          if unzip -p dist/*.whl "*/METADATA" | grep -E "^(Author|Maintainer)[^:]*:.*@"; then
+            echo "::error::Package metadata contains an email address; PyPI publishes it publicly."
+            exit 1
+          fi
+          rm -rf dist
+
   publish:
     needs: test
     runs-on: ubuntu-latest
