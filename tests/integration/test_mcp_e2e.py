@@ -9,7 +9,7 @@ Run with: pytest --run-integration tests/integration/test_mcp_e2e.py -v
 from __future__ import annotations
 
 import json
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -95,11 +95,16 @@ class TestDiscoveryTools:
 
     @pytest.mark.network
     async def test_get_module_doc_galaxy_fallback(self, client):
-        result = await client.call_tool(
-            "get_module_doc", {"module_name": "junipernetworks.junos.junos_config"},
-        )
+        from ansible_know.errors import CollectionNotFoundError
+
+        # Force the local-miss precondition even on developer machines with
+        # this collection installed. Exercise the real Galaxy fallback.
+        with patch("ansible_know.parser.get_module_doc", side_effect=CollectionNotFoundError("not installed")):
+            result = await client.call_tool(
+                "get_module_doc", {"module_name": "ansible.netcommon.cli_command"},
+            )
         data = _assert_success(result)
-        assert data["module_name"] == "junipernetworks.junos.junos_config"
+        assert data["module_name"] == "ansible.netcommon.cli_command"
         assert data["doc_source"] == "galaxy"
         assert data.get("doc_version")
 
