@@ -930,12 +930,13 @@ async def get_collection_manifest(
     returns a compact summary suitable for deciding which modules to drill
     into with get_module_doc.
 
-    Returns cached MANIFEST.json if available, otherwise generates on-demand
-    (metadata extraction only, no skill generation).
+    Computes a fresh overview without reading or writing project MANIFEST.json
+    files (metadata extraction only, no skill generation or cache persistence).
+    Explicit skill-generation tools still persist their own manifests.
     On failure returns {"error": str}.
 
     Module docs are fetched in batched ansible-doc calls. If the entire batch
-    fails hard, the manifest is written with zero module entries (roles/plugins
+    fails hard, the overview contains zero module entries (roles/plugins
     from list discovery are still included when present).
     """
     logger.info("get_collection_manifest namespace=%r", collection_namespace)
@@ -950,13 +951,6 @@ async def get_collection_manifest(
 
         state = await _get_state(ctx, collection_handle)
         installed_version = state.collection_manager.list_installed().get(collection_namespace)
-        cached = await run_in_executor(
-            collection_manifest.load_cached_manifest,
-            collection_namespace, installed_version=installed_version,
-        )
-        if cached:
-            return cached
-
         cpath = state.collection_manager.get_collections_path()
 
         modules = await run_in_executor(
@@ -1028,10 +1022,6 @@ async def get_collection_manifest(
             roles_metadata=roles_metadata,
             plugins_metadata=plugins_metadata,
             collection_version=installed_version,
-        )
-        await run_in_executor(
-            collection_manifest.write_manifest,
-            manifest, collection_namespace,
         )
         return manifest
     except ValidationError:

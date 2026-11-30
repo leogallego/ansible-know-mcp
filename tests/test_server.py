@@ -2410,6 +2410,37 @@ class TestGenerateRoleSkillTool:
 
 
 class TestGetCollectionManifestWithRoles:
+    @pytest.mark.parametrize("existing_manifest", [False, True])
+    async def test_manifest_inspection_never_reads_or_writes_project_cache(
+        self, mock_ansible_doc, tmp_path, monkeypatch, existing_manifest,
+    ):
+        from ansible_know.server import get_collection_manifest
+
+        monkeypatch.setattr("ansible_know.config.SKILLS_DIR", tmp_path)
+        monkeypatch.setattr("ansible_know.collection_manifest.SKILLS_DIR", tmp_path)
+        if existing_manifest:
+            folder = tmp_path / "ansible-builtin"
+            folder.mkdir()
+            (folder / "MANIFEST.json").write_text(json.dumps({"collection": "unrelated.private", "module_count": 99}))
+        before = {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+        def docs(*args, **kwargs):
+            if "-t" in args and "role" in args:
+                return "{}"
+            if "--list" in args:
+                return json.dumps(SAMPLE_MODULE_LIST)
+            return json.dumps(sample_batch_module_docs())
+
+        mock_ansible_doc.side_effect = docs
+        with patch("ansible_know.collection_manifest.write_manifest") as write:
+            result = await get_collection_manifest("ansible.builtin")
+        assert "error" not in result
+        assert result["collection"] == "ansible.builtin"
+        assert result["module_count"] == 4
+        write.assert_not_called()
+        after = {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+        assert after == before
+
     @pytest.mark.asyncio
     async def test_manifest_includes_roles(self, mock_ansible_doc):
         call_count = 0

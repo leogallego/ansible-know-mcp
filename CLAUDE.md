@@ -57,7 +57,7 @@ src/ansible_know/
 | `search_docs` | read-only | Search conceptual doc manifests (pass `source=` for CoP / AAP / lint) |
 | `fetch_doc` | read-only | Fetch a docs.ansible.com, docs.redhat.com, or CoP raw GitHub README.adoc page as clean Markdown |
 | `search_collections` | read-only | Search Galaxy for collections by keyword |
-| `get_collection_manifest` | read-only | Get collection-level module and role summary |
+| `get_collection_manifest` | read-only | Compute a fresh collection summary without reading/writing project manifest caches |
 | `get_collection_docs` | read-only | Get all module docs for a collection from Galaxy |
 | `ensure_collection` | idempotent write | Install a collection for this session |
 | `list_skills` | read-only | List generated skills |

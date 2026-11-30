@@ -384,6 +384,13 @@ already-existing `DEFAULT_HANDLE` workspace via `get_existing()` and dispatch
 collection listing through `run_in_executor()`. Resource reads never create
 state or enumerate the cross-handle `all_installed_collections` union (#263).
 
+`get_collection_manifest` computes its overview from the resolved workspace's
+collection content; it does not use the shared project `MANIFEST.json` as a
+cache and does not persist results. Only explicit generation/package operations
+write skill artifacts/manifests. This preserves its read-only annotation and
+avoids cross-workspace cache reuse (#275); repeated inspection may recompute
+the batched metadata rather than return a cached overview.
+
 Additional module-level caches:
 
 | Module | State Variables | Thread Safety |

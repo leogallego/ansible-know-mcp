@@ -247,7 +247,7 @@ claude mcp add ansible-know --transport http https://know.ansible.ar/mcp
 | `search_standalone_roles(query, tags?)` | Search Galaxy standalone (legacy v1) roles by keyword |
 | `get_standalone_role_doc(role_name)` | Structured docs for a 2-part `namespace.role` from Galaxy README HTML |
 | `get_collection_docs(collection_namespace, version?)` | Get all module docs for a collection from Galaxy in a single call |
-| `get_collection_manifest(collection_namespace)` | Collection-level manifest with per-module and per-role summaries |
+| `get_collection_manifest(collection_namespace)` | Fresh collection overview; does not read/write project MANIFEST.json caches |
 | `search_docs(query, source?, topic?, audience?, core_only?)` | Search documentation manifests for conceptual guides (up to 20 matches). Use `source="cop-good-practices"` for CoP good practices / "best practices" questions. |
 | `fetch_doc(url, max_tokens?)` | Fetch a docs.ansible.com, docs.redhat.com, or CoP raw GitHub README.adoc URL (from search_docs) as clean Markdown |
 
