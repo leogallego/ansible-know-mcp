@@ -2861,15 +2861,51 @@ def test_is_local_request_local_when_no_http_request(monkeypatch):
     assert _is_local_request(None) is True
 
 
-def test_is_local_request_fail_closed_on_unexpected_error(monkeypatch):
-    # C (finding #1): any non-RuntimeError must fail closed to remote.
+@pytest.mark.parametrize("error", [
+    ValueError("unexpected"),
+    RuntimeError("unexpected middleware failure"),
+    RuntimeError(""),
+    RuntimeError("No active HTTP request found"),
+    RuntimeError("No active HTTP request found.\n"),
+])
+def test_is_local_request_fail_closed_on_unexpected_error(monkeypatch, error):
+    # Only the exact documented absence signal is proven local.
     from ansible_know.server import _is_local_request
 
     def _raise_value():
-        raise ValueError("unexpected")
+        raise error
 
     monkeypatch.setattr("fastmcp.server.dependencies.get_http_request", _raise_value)
     assert _is_local_request(None) is False
+
+
+@pytest.mark.parametrize("handle", [None, "default"])
+def test_unexpected_transport_runtime_error_cannot_resolve_default(monkeypatch, handle):
+    from ansible_know.errors import MissingHandleError
+    from ansible_know.server import _resolve_handle
+
+    with patch(
+        "fastmcp.server.dependencies.get_http_request",
+        side_effect=RuntimeError("unexpected middleware failure"),
+    ):
+        with pytest.raises(MissingHandleError):
+            _resolve_handle(None, handle, mint_if_missing=False)
+
+
+async def test_unexpected_transport_runtime_error_cannot_read_default_collections(monkeypatch):
+    import ansible_know.server as srv
+
+    manager = MagicMock()
+    state = MagicMock()
+    state.collection_manager.list_installed.return_value = {"private.collection": "1.0"}
+    manager.get_existing = AsyncMock(return_value=state)
+    monkeypatch.setattr(srv, "_session_manager", manager)
+    with patch(
+        "fastmcp.server.dependencies.get_http_request",
+        side_effect=RuntimeError("unexpected middleware failure"),
+    ):
+        assert json.loads(await srv.resource_installed_collections()) == {}
+    manager.get_existing.assert_not_awaited()
 
 
 def test_is_local_request_remote_when_request_in_scope(monkeypatch):

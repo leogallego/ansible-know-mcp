@@ -180,3 +180,46 @@ Verification on the post-review source:
 Remaining gate: publish the reviewed PR and its CI evidence, then wait for
 explicit human verification and merge authorization. No merge/release/tag,
 approval-policy changes, or primary-checkout edits were performed.
+
+## External-review remediation (same PR, before merge)
+
+The user requested fixes on PR #286 after independent verification of head
+2349f28. Preserve the separate verification worktree unchanged; implement on
+the existing feature branch with one focused signed commit per finding.
+
+1. **F1 — transport detection:** accept only the dependency's exact documented
+   no-request RuntimeError. Other RuntimeErrors fail closed. Add direct detector
+   and guarded-resource regressions; do not change transport or MCP APIs.
+2. **F2 — retained helpers:** no runtime defect was established. Retain the
+   exported cache reader and public state property for compatibility, explain
+   their non-server use, and remove obsolete no-op cache mocks from server
+   tests. Removing public APIs without a deprecation policy is not advised.
+3. **F3 — Markdown:** support the CommonMark 0–3-space ATX indentation range
+   in cleanup and title extraction. Test 1/2/3-space cases, preserve fenced and
+   four-space-indented code, and retain idempotence/content counterexamples.
+4. **F4 — deterministic test boundary:** add an allowlist around subprocess.run
+   in the unmarked MCP client fixture: only the resolved real ansible-doc
+   executable, without shell execution, is allowed. Reject other invocations
+   before spawning and record attempts for teardown assertion even if the
+   application catches the error. Network-marked tests keep real installations.
+   This is a test guard for current call sites, not an OS-level network sandbox.
+5. **JUnit aggregate totals:** validate testsuites aggregate counts as well as
+   individual testsuite counts, including nested suites, malformed/negative
+   values, and actual pytest-report compatibility.
+6. Regression-first tests, full tests/lint (including scripts), Python 3.10
+   compatibility, deterministic integration and independent review. Update
+   existing issue/PR trails and push only this branch, then verify hosted CI.
+
+No new feature, public API removal, OS-level network-isolation infrastructure,
+version bump, merge, tag, release, or auto-merge. Those first two retained
+limitations are intentional compatibility/scope decisions, not postponed
+fixes for a demonstrated production defect.
+
+Plan review found no critical issues. Its warnings are included in execution:
+F3 selects titles outside code and preserves leading code indentation/fenced
+preambles on repeated cleanup; F4 rejects executable overrides and unsupported
+argv forms, tolerates missing ansible-doc in dev-only unit environments, and
+reports blocked process attempts even if the HTTP assertion also fails.
+Add handle-resolution coverage for F1 and correct the stale server-call table
+for F2. JUnit aggregate validation compares each container to descendant cases,
+not overlapping sums of nested containers.

@@ -250,8 +250,9 @@ def _is_local_request(ctx: Context | None = None) -> bool:
 
     try:
         get_http_request()
-    except RuntimeError:
-        return True  # documented "no active HTTP request" signal => proven local
+    except RuntimeError as exc:
+        # Other RuntimeErrors may indicate dependency/middleware failures.
+        return str(exc) == "No active HTTP request found."
     except Exception:
         return False  # ambiguous/unexpected => treat as remote (fail closed)
     return False  # a request is in scope => remote/HTTP
