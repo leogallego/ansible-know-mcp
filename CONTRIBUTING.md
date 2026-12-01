@@ -160,6 +160,20 @@ logic (`src/ansible_know/skills.py`):
   No ansible-core or network access required.
 - **Integration tests** (`tests/integration/`) hit real ansible-doc and Galaxy
   API. Skipped by default; opt in with `--run-integration`.
+- **Deterministic integration** runs real ansible-doc, in-memory MCP calls, and
+  the loopback two-client HTTP isolation test in the required `integration`
+  CI job. External HTTP in unmarked MCP tests is rejected by the test fixture.
+- **Live-network tests** use the `network` marker and run separately in
+  `network (advisory)`. A failed advisory job is not a clean test result:
+  inspect its job summary and JUnit artifact, retained for seven days.
+  Both integration jobs save reports even when tests fail.
+- Additional CoP, Red Hat Docs/VPN, and Galaxy-discovery live suites are also
+  marked `network`, but remain manually opt-in outside that advisory CI subset.
+- To reproduce the two CI selections:
+  ```bash
+  uv run pytest tests/integration/test_ansible_doc.py tests/integration/test_mcp_e2e.py tests/integration/test_handle_http_e2e.py --run-integration -m 'not network'
+  uv run pytest tests/integration/test_galaxy_api.py tests/integration/test_mcp_e2e.py --run-integration -m network
+  ```
 - **Coverage:** aim to maintain or improve coverage. Check with
   `uv run pytest --cov=ansible_know --cov-report=term-missing`.
 

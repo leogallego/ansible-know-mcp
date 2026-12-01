@@ -84,7 +84,7 @@ their action-pin updates and documents the overlap rather than merging them.
   use only the existing default workspace; HTTP/unknown transport reads return
   an empty listing because resources have no handle argument. Do not create
   state on read. Dispatch collection listing I/O through the executor.
-- #233: `galaxy.py`, `galaxy_v1.py` and both client test modules: reject
+- #233: `galaxy.py`, `galaxy_v1.py` and shared `tests/test_galaxy_auth.py`: reject
   non-HTTPS auth URLs before any token POST, regardless of certificate flags.
   Disable automatic redirects for credential exchange so a redirect cannot
   forward the token to an HTTP endpoint or another origin. No HTTP escape hatch.
@@ -140,3 +140,43 @@ Independent review: no critical findings. Addressed both warnings:
 documented the verified repository-owner maintainer push path, and expanded
 E2E assertions so upstream error payloads cannot satisfy success tests.
 The local #285 baseline blocker is included as a narrowly scoped addition.
+
+## Execution record
+
+- [x] Isolated native worktree and named feature branch; primary checkout clean.
+- [x] Security action patch: `6bc2d5f`, verified signed upstream tag.
+- [x] Platform validation baseline: `6ca590b` (#285).
+- [x] Token limits/cache regressions: `188845a` (#282).
+- [x] RTD heading cleanup/preservation: `00b2dae` (#283).
+- [x] Deterministic/advisory CI split: `e4969be` (#281).
+- [x] Resource disclosure fix and real HTTP regression: `76135e1` (#263).
+- [x] Both SSO clients hardened: `fe5e58d` (#233).
+- [x] Read-only overview and stale-cache regression: `66ddc33` (#275).
+- [x] Routine verified action SHA updates: `ead7476`.
+- [x] Live fixture drift exposed by stronger checks: `bc2bdf0`.
+- [x] Independent-review follow-up: `ddff798`; all four warnings and the JUnit
+  robustness note addressed, with a clean targeted re-review.
+- [x] Manifest resiliency follow-up filed as #284; #253's approval gate remains
+  explicitly manual. Existing Dependabot PRs retain their original branches.
+
+Verification on the post-review source:
+
+- Python 3.13 and Python 3.10: each **1271 passed, 88 skipped** (skipped
+  integration/optional coverage remains opt-in).
+- Required deterministic selection: **38 passed, 1 skipped** (no available
+  local role), including real two-client HTTP isolation. The known #268
+  Pydantic union serialization warning remains a separate issue.
+- CI reporting/selection/false-positive regression tests: **22 passed**.
+- Live selection after correcting the stale fixture and supplying this
+  macOS Python's installed certifi CA bundle: **35 passed**. Initial failures
+  are recorded in #281 rather than erased; no TLS verification was disabled.
+  A final rerun after assertion-review changes is recorded in the PR report.
+- Ruff (source, tests, new reporting CLI) and `git diff --check`: clean.
+- Local wheel/sdist build succeeds; wheel metadata contains no author or
+  maintainer email and version remains **0.11.1**.
+- Independent runtime architecture/security review: clean, no findings.
+- Independent CI/Python/skill review: four warnings fixed; re-review clean.
+
+Remaining gate: publish the reviewed PR and its CI evidence, then wait for
+explicit human verification and merge authorization. No merge/release/tag,
+approval-policy changes, or primary-checkout edits were performed.
