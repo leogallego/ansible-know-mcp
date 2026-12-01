@@ -71,7 +71,9 @@ async def get_with_retries(
     client rather than creating one per call (#118).
     """
     last_error: str = ""
+    attempts_made = 0
     for attempt in range(MAX_RETRY_ATTEMPTS):
+        attempts_made = attempt + 1
         try:
             resp = await client.get(
                 url, timeout=timeout, headers={"User-Agent": USER_AGENT},
@@ -107,6 +109,6 @@ async def get_with_retries(
             continue
 
     raise AnsibleKnowError(
-        f"{context}: failed after {MAX_RETRY_ATTEMPTS} attempts "
-        f"({last_error})"
+        f"{context}: failed after {attempts_made} attempt"
+        f"{'s' if attempts_made != 1 else ''} ({last_error})"
     )

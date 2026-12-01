@@ -64,12 +64,22 @@ def _get_builder(project: str):
 async def build_all_manifests(data_dir: Path) -> dict[str, dict]:
     """Build every manifest in memory and validate against bundled sizes.
 
-    Raises without writing anything if any build fails or a rebuild
-    shrinks below MIN_SIZE_FRACTION of the currently bundled manifest.
+    All builders share one HTTP client for the whole run (sequential
+    requests, #284). Raises without writing anything if any build fails
+    or a rebuild shrinks below MIN_SIZE_FRACTION of the currently
+    bundled manifest.
     """
+    import httpx
+
+    from ansible_know.config import USER_AGENT
+
     manifests: dict[str, dict] = {}
-    for project in ["ansible", *ECOSYSTEM_PROJECTS]:
-        manifests[project] = await _get_builder(project)()
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(30.0),
+        headers={"User-Agent": USER_AGENT},
+    ) as client:
+        for project in ["ansible", *ECOSYSTEM_PROJECTS]:
+            manifests[project] = await _get_builder(project)(client=client)
 
     for project, manifest in manifests.items():
         name = PROJECT_MANIFEST_NAMES[project]

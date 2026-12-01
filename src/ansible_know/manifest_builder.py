@@ -147,6 +147,14 @@ async def _fetch_page_metadata(
         logger.warning("Non-markdown response for %s: %s", url, exc)
         return {}
 
+    # An empty-but-successful response (200 with empty/whitespace
+    # cleaned content) is a failure, not metadata: returning a truthy
+    # dict of empty strings and zero counts would defeat the
+    # degraded-build guards downstream (#284 review).
+    if not content.strip():
+        logger.warning("Empty content for %s — treating as failed fetch", url)
+        return {}
+
     lines = content.count("\n") + 1 if content else 0
 
     summary = ""
@@ -163,12 +171,18 @@ async def _fetch_page_metadata(
     return {"title": title, "summary": summary, "lines": lines, "tokens": tokens}
 
 
-async def build_ansible_core_manifest() -> dict[str, Any]:
-    """Build the ansible-core manifest from objects.inv."""
+async def build_ansible_core_manifest(
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Build the ansible-core manifest from objects.inv.
+
+    Pass ``client`` to reuse a single shared client across an entire
+    build run (#284); otherwise one is created and closed here.
+    """
     base_url = PROJECT_BASE_URLS["ansible"]
     inv_url = f"{base_url}/objects.inv"
 
-    raw_entries = await fetch_objects_inv(inv_url)
+    raw_entries = await fetch_objects_inv(inv_url, client=client)
     guide_entries = filter_guide_pages(raw_entries, GUIDE_TOPIC_PREFIXES)
 
     if not guide_entries:
@@ -182,10 +196,14 @@ async def build_ansible_core_manifest() -> dict[str, Any]:
     fetch_attempts = 0
     fetch_failures = 0
 
-    async with httpx.AsyncClient(
-        timeout=httpx.Timeout(30.0),
-        headers={"User-Agent": USER_AGENT},
-    ) as client:
+    owned_client = client is None
+    if owned_client:
+        client = httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0),
+            headers={"User-Agent": USER_AGENT},
+        )
+    assert client is not None
+    try:
         for entry in guide_entries:
             name = entry["name"]
             path = f"{name}.html"
@@ -212,6 +230,9 @@ async def build_ansible_core_manifest() -> dict[str, Any]:
                     fetch_failures += 1
 
             files.append(file_entry)
+    finally:
+        if owned_client:
+            await client.aclose()
 
     # A mass page-fetch failure (WAF block, outage, rate limit that
     # survived retries) must abort the build — otherwise a silently
@@ -234,13 +255,18 @@ async def build_ansible_core_manifest() -> dict[str, Any]:
 async def build_ecosystem_manifest(
     project_key: str,
     sitemap_url: str = "https://docs.ansible.com/ansible-sitemap.xml",
+    client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
-    """Build a manifest for an ecosystem project from sitemap + markdown fetch."""
+    """Build a manifest for an ecosystem project from sitemap + markdown fetch.
+
+    Pass ``client`` to reuse a single shared client across an entire
+    build run (#284); otherwise one is created and closed here.
+    """
     base_url = PROJECT_BASE_URLS[project_key]
     parsed = urlparse(base_url)
     prefix = parsed.path
 
-    all_urls = await fetch_sitemap_urls(sitemap_url, prefix)
+    all_urls = await fetch_sitemap_urls(sitemap_url, prefix, client=client)
     if not all_urls:
         raise AnsibleKnowError(
             f"sitemap yielded no URLs for {base_url} — "
@@ -251,10 +277,14 @@ async def build_ecosystem_manifest(
     fetch_attempts = 0
     fetch_failures = 0
 
-    async with httpx.AsyncClient(
-        timeout=httpx.Timeout(30.0),
-        headers={"User-Agent": USER_AGENT},
-    ) as client:
+    owned_client = client is None
+    if owned_client:
+        client = httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0),
+            headers={"User-Agent": USER_AGENT},
+        )
+    assert client is not None
+    try:
         for url in all_urls:
             parsed_url = urlparse(url)
             path = parsed_url.path
@@ -282,6 +312,9 @@ async def build_ecosystem_manifest(
                 "lines": meta.get("lines", 0),
                 "tokens": meta.get("tokens", 0),
             })
+    finally:
+        if owned_client:
+            await client.aclose()
 
     if fetch_attempts and fetch_failures / fetch_attempts > 0.5:
         raise AnsibleKnowError(

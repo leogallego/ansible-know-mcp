@@ -19,6 +19,8 @@ assert _SPEC is not None and _SPEC.loader is not None
 build_mod = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(build_mod)
 
+ALL_PROJECTS = ["ansible", *build_mod.ECOSYSTEM_PROJECTS]
+
 
 def _manifest(files_count: int, generated: str = "2026-01-01T00:00:00Z"):
     return {
@@ -56,10 +58,10 @@ class TestBuildAllManifests:
             p.name: p.read_text() for p in tmp_path.glob("*.json")
         }
 
-        async def ok_core():
+        async def ok_core(client=None):
             return _manifest(12)
 
-        async def fail_lint():
+        async def fail_lint(client=None):
             raise RuntimeError("objects.inv unavailable")
 
         with patch.object(build_mod, "build_ansible_core_manifest", ok_core), \
@@ -75,7 +77,7 @@ class TestBuildAllManifests:
         """A rebuild far smaller than the bundled manifest must be rejected."""
         _bundle(tmp_path, "ansible_core_manifest.json", 10)
 
-        async def truncated():
+        async def truncated(client=None):
             return _manifest(3)
 
         with patch.object(build_mod, "build_ansible_core_manifest", truncated), \
@@ -90,10 +92,10 @@ class TestBuildAllManifests:
     async def test_successful_build_returns_all_manifests(self, tmp_path):
         _bundle(tmp_path, "ansible_core_manifest.json", 10)
 
-        async def ok_core():
+        async def ok_core(client=None):
             return _manifest(11)
 
-        async def ok_eco():
+        async def ok_eco(client=None):
             return _manifest(20)
 
         with patch.object(build_mod, "build_ansible_core_manifest", ok_core), \
@@ -102,6 +104,68 @@ class TestBuildAllManifests:
 
         assert manifests["ansible"]["version"] == "2.0"
         assert len(manifests["ansible"]["files"]) == 11
+        # Exact key-set equality: a mutation returning only the ansible
+        # manifest (silently skipping the ecosystem projects) must fail.
+        assert set(manifests) == set(ALL_PROJECTS), (
+            "every project's manifest must be present in the result"
+        )
+
+
+class TestMainEntryPoint:
+    """The production entry point must route through build-then-write.
+
+    #284 review: tests that call build_all_manifests() directly do not
+    protect against a main() that writes eagerly per project, bypassing
+    validation. These tests exercise main() itself.
+    """
+
+    @pytest.mark.parametrize("failing_project", ALL_PROJECTS)
+    @pytest.mark.asyncio
+    async def test_main_failure_at_any_position_writes_nothing(
+        self, tmp_path, monkeypatch, failing_project,
+    ):
+        # Bundle all six real manifest names; main() must leave every
+        # one byte-identical when any build fails.
+        for name in build_mod.PROJECT_MANIFEST_NAMES.values():
+            _bundle(tmp_path, name, 10)
+        before = {p.name: p.read_text() for p in tmp_path.glob("*.json")}
+
+        async def ok_builder(client=None):
+            return _manifest(12)
+
+        async def failing_builder(client=None):
+            raise RuntimeError(f"{failing_project} build exploded")
+
+        builders = {
+            project: (failing_builder if project == failing_project else ok_builder)
+            for project in ALL_PROJECTS
+        }
+
+        monkeypatch.setattr(build_mod, "DATA_DIR", tmp_path)
+        with patch.dict(build_mod._BUILDERS, builders, clear=True):
+            with pytest.raises(RuntimeError, match="exploded"):
+                await build_mod.main()
+
+        after = {p.name: p.read_text() for p in tmp_path.glob("*.json")}
+        assert after == before, (
+            f"failure at {failing_project} must write nothing"
+        )
+
+    @pytest.mark.asyncio
+    async def test_main_success_writes_all_manifests(self, tmp_path, monkeypatch):
+        for name in build_mod.PROJECT_MANIFEST_NAMES.values():
+            _bundle(tmp_path, name, 10)
+
+        async def ok_builder(client=None):
+            return _manifest(12)
+
+        monkeypatch.setattr(build_mod, "DATA_DIR", tmp_path)
+        with patch.dict(build_mod._BUILDERS, dict.fromkeys(ALL_PROJECTS, ok_builder), clear=True):
+            await build_mod.main()
+
+        for name in build_mod.PROJECT_MANIFEST_NAMES.values():
+            written = json.loads((tmp_path / name).read_text())
+            assert len(written["files"]) == 12, f"{name} must be rewritten"
 
 
 class TestWriteManifests:
