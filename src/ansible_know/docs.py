@@ -466,13 +466,13 @@ async def search_docs(
                     ),
                 ))
         if relaxed:
+            relaxed.sort(key=lambda item: (-item[0], item[1], item[2]))
+            results = [item[3] for item in relaxed][:SEARCH_DOCS_LIMIT]
             logger.info(
                 "search_docs: no exact match for %d-word query; "
-                "returning %d ranked partial matches",
-                len(query_words), len(relaxed),
+                "returning %d ranked partial matches (of %d found)",
+                len(query_words), len(results), len(relaxed),
             )
-            relaxed.sort(key=lambda item: (-item[0], item[1], item[2]))
-            results = [item[3] for item in relaxed]
 
     return results[:SEARCH_DOCS_LIMIT]
 

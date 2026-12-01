@@ -675,6 +675,25 @@ class TestDetailCache:
             await client.search_collections("network ipam")
         assert self.detail_calls == 1
 
+    @pytest.mark.asyncio
+    async def test_different_servers_do_not_share_detail_cache(self):
+        # _cache_identity partitioning: two configs with the same base
+        # URL but different server_name must get separate detail-cache
+        # entries for the same (namespace, name) — a key collision would
+        # leak one server's detail payload into another's results.
+        with self._detail_http_counter():
+            client_a = _skip_discovery(GalaxyClient(server_name="prod"))
+            client_b = _skip_discovery(GalaxyClient(server_name="staging"))
+            await client_a._get_collection_detail("netbox", "netbox")
+            await client_b._get_collection_detail("netbox", "netbox")
+            assert self.detail_calls == 2, (
+                "same collection on different server identities must "
+                "not share the detail cache"
+            )
+            # Same identity again → still a cache hit.
+            await client_a._get_collection_detail("netbox", "netbox")
+            assert self.detail_calls == 2
+
 
 SAMPLE_DOCS_BLOB = {
     "docs_blob": {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -10,6 +11,7 @@ import httpx
 import pytest
 
 import ansible_know.docs as docs_mod
+from ansible_know.config import SEARCH_DOCS_LIMIT
 from ansible_know.docs import (
     _search_rtd_api,
     clear_cache,
@@ -206,6 +208,33 @@ def _write_manifest(tmp_path, name, manifest):
     return str(p)
 
 
+RELAXED_FILTER_MANIFEST = {
+    "version": "2.0",
+    "generated": "2026-01-01T00:00:00Z",
+    "base_url": "https://filter.example.com",
+    "files": [
+        {
+            "path": "alpha.html",
+            "topic": "guide",
+            "title": "Alpha guide",
+            "summary": "Alpha covers getting started",
+            "audience": "author",
+            "core": True,
+            "lines": 10,
+        },
+        {
+            "path": "beta.html",
+            "topic": "reference",
+            "title": "Beta reference",
+            "summary": "Beta covers advanced usage",
+            "audience": "beginner",
+            "core": False,
+            "lines": 20,
+        },
+    ],
+}
+
+
 class TestSearchDocsRelaxedFallback:
     """#291: multi-word queries with no AND hit fall back to ranked partials."""
 
@@ -285,6 +314,94 @@ class TestSearchDocsRelaxedFallback:
         ):
             results = await search_docs("galaxy precedence")
         assert [r["title"] for r in results] == ["RTD full-text hit"]
+
+    @pytest.mark.asyncio
+    async def test_relaxed_respects_topic_filter(self, tmp_path):
+        sources = {"f": {
+            "file": _write_manifest(tmp_path, "f.json", RELAXED_FILTER_MANIFEST),
+            "description": "Filter",
+        }}
+        with patch("ansible_know.docs.get_doc_sources", return_value=sources), \
+             patch(
+                 "ansible_know.docs._search_rtd_api",
+                 new_callable=AsyncMock, return_value=[],
+             ):
+            results = await search_docs("alpha beta naming", topic="guide")
+        assert [r["title"] for r in results] == ["Alpha guide"]
+
+    @pytest.mark.asyncio
+    async def test_relaxed_respects_audience_filter(self, tmp_path):
+        sources = {"f": {
+            "file": _write_manifest(tmp_path, "f.json", RELAXED_FILTER_MANIFEST),
+            "description": "Filter",
+        }}
+        with patch("ansible_know.docs.get_doc_sources", return_value=sources), \
+             patch(
+                 "ansible_know.docs._search_rtd_api",
+                 new_callable=AsyncMock, return_value=[],
+             ):
+            results = await search_docs("alpha beta naming", audience="author")
+        assert [r["title"] for r in results] == ["Alpha guide"]
+
+    @pytest.mark.asyncio
+    async def test_relaxed_respects_core_only_filter(self, tmp_path):
+        sources = {"f": {
+            "file": _write_manifest(tmp_path, "f.json", RELAXED_FILTER_MANIFEST),
+            "description": "Filter",
+        }}
+        with patch("ansible_know.docs.get_doc_sources", return_value=sources), \
+             patch(
+                 "ansible_know.docs._search_rtd_api",
+                 new_callable=AsyncMock, return_value=[],
+             ):
+            results = await search_docs("alpha beta naming", core_only=True)
+        assert [r["title"] for r in results] == ["Alpha guide"]
+
+    @pytest.mark.asyncio
+    async def test_relaxed_activation_logs_info(self, file_sources, caplog):
+        with caplog.at_level(logging.INFO, logger="ansible_know"):
+            with patch(
+                "ansible_know.docs._search_rtd_api",
+                new_callable=AsyncMock, return_value=[],
+            ):
+                await search_docs("galaxy precedence")
+        relaxed_logs = [
+            r for r in caplog.records
+            if "partial matches" in r.getMessage()
+        ]
+        assert relaxed_logs, "relaxed activation must log at INFO"
+
+    @pytest.mark.asyncio
+    async def test_relaxed_truncated_to_limit(self, tmp_path):
+        files = [
+            {
+                "path": f"p{i}.html",
+                "topic": "guide",
+                "title": f"Widget guide {i}",
+                "summary": "widget things explained",
+                "audience": "author",
+                "core": True,
+                "lines": 1,
+            }
+            for i in range(25)
+        ]
+        manifest = {
+            "version": "2.0",
+            "generated": "2026-01-01T00:00:00Z",
+            "base_url": "https://limit.example.com",
+            "files": files,
+        }
+        sources = {"f": {
+            "file": _write_manifest(tmp_path, "limit.json", manifest),
+            "description": "Limit",
+        }}
+        with patch("ansible_know.docs.get_doc_sources", return_value=sources), \
+             patch(
+                 "ansible_know.docs._search_rtd_api",
+                 new_callable=AsyncMock, return_value=[],
+             ):
+            results = await search_docs("widget gadget naming")
+        assert len(results) == SEARCH_DOCS_LIMIT
 
 
 class TestManifestSizeLimit:
