@@ -1996,18 +1996,21 @@ async def clear_cache(
 
     cleared: list[str] = []
 
-    if scope in (None, "galaxy"):
-        from ansible_know import galaxy
-        galaxy.clear_cache()
-        cleared.extend(["galaxy_versions", "galaxy_blobs"])
-        from ansible_know import galaxy_v1
-        galaxy_v1.clear_cache()
-        cleared.append("galaxy_v1")
+    try:
+        if scope in (None, "galaxy"):
+            from ansible_know import galaxy
+            galaxy.clear_cache()
+            cleared.extend(["galaxy_versions", "galaxy_blobs"])
+            from ansible_know import galaxy_v1
+            galaxy_v1.clear_cache()
+            cleared.append("galaxy_v1")
 
-    if scope in (None, "docs"):
-        from ansible_know import docs
-        docs.clear_cache()
-        cleared.extend(["doc_manifests", "doc_pages"])
+        if scope in (None, "docs"):
+            from ansible_know import docs
+            docs.clear_cache()
+            cleared.extend(["doc_manifests", "doc_pages"])
+    except Exception as exc:
+        return _tool_error(exc, "clear_cache")
 
     return {"cleared": cleared}
 

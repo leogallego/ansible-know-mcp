@@ -3018,6 +3018,22 @@ class TestClearCache:
         assert "error" in result
         assert "Invalid scope" in result["error"]
 
+    @pytest.mark.asyncio
+    async def test_failure_returns_error_dict_not_raise(self):
+        # The never-raise boundary (#195/#288): a failing cache clear must
+        # return the documented error dict instead of propagating to the
+        # Transport layer.
+        from ansible_know.server import clear_cache
+
+        with patch(
+            "ansible_know.galaxy.clear_cache",
+            side_effect=OSError("cache dir unwritable"),
+        ):
+            result = await clear_cache(scope="galaxy")
+
+        assert "error" in result
+        assert "cache dir unwritable" in result["error"]
+
 
 class TestSearchPlugins:
     @pytest.mark.asyncio
