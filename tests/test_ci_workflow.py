@@ -155,13 +155,16 @@ async def test_http_blocker_teardown_catches_swallowed_attempt(tmp_path, monkeyp
 async def test_process_guard_records_swallowed_attempt_without_spawning(
     tmp_path, monkeypatch, arguments, kwargs,
 ):
-    from tests.integration.test_mcp_e2e import client
+    from tests.integration import test_mcp_e2e
 
+    # Exercise executable identity even in dev-only CI without ansible-core.
+    trusted = (tmp_path / "trusted" / "ansible-doc").resolve()
+    monkeypatch.setattr(test_mcp_e2e, "_ansible_doc_path", lambda: trusted)
     delegate = MagicMock(return_value=subprocess.CompletedProcess([], 0))
     monkeypatch.setattr(subprocess, "run", delegate)
     request = MagicMock()
     request.node.get_closest_marker.return_value = None
-    fixture = client.__wrapped__(tmp_path, monkeypatch, request)
+    fixture = test_mcp_e2e.client.__wrapped__(tmp_path, monkeypatch, request)
     await anext(fixture)
     try:
         subprocess.run(*arguments, **kwargs)
