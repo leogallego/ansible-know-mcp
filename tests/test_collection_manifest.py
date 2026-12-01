@@ -172,6 +172,8 @@ class TestGenerateManifestWithRoles:
 
 
 class TestLoadCachedManifest:
+    """Keep the public reader compatible without using it in server inspection."""
+
     def test_returns_none_when_not_cached(self, tmp_path):
         assert load_cached_manifest("nonexistent.collection", skills_dir=tmp_path) is None
 

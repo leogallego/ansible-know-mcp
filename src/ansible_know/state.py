@@ -300,6 +300,9 @@ class SessionManager:
     def all_installed_collections(self) -> dict[str, str]:
         """Union of installed collections across all sessions.
 
+        Retained as a diagnostic/compatibility API, not a server request path.
+        Never expose this cross-handle union through an MCP resource or tool.
+
         Lockless read: safe in single-threaded asyncio (no await
         between ``list()`` copy and iteration).
         """

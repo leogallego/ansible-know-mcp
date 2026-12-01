@@ -163,7 +163,7 @@ business logic. Domain modules are imported lazily to avoid loading
 |---------------|----------------|------|
 | `parser` | `search_modules()`, `get_module_doc()`, `get_module_docs()`, `load_module_metadata_batch()`, `get_plugin_doc()`, `get_plugin_docs()`, `load_plugin_metadata_batch()`, `get_role_doc()`, `list_roles()`, `extract_module_metadata()`, `extract_role_metadata()` | `parser.py` |
 | `skills` | `render_skill()`, `write_skill_package()`, `render_role_skill()`, `write_role_skill_package()`, `package_as_agent_plugin()`, `package_collection_for_lola()` (deprecated), `list_skills_sync()`, `get_skill_sync()`, `collection_skill_name()` / `fqcn_to_skill_name()` / related naming helpers | `skills.py` |
-| `collection_manifest` | `generate_manifest()`, `load_cached_manifest()` | `collection_manifest.py` |
+| `collection_manifest` | `generate_manifest()`, `write_manifest()` (explicit generation only) | `collection_manifest.py` |
 | `docs` | `search_docs()`, `fetch_doc_content()`, `fetch_cop_content()` | `docs.py` |
 | `collections` | `ensure_collection()`, `list_installed()` | `collections.py` |
 | `resolution` | `resolve_module_doc()`, `resolve_role_doc()`, `search_galaxy_collections()`, `search_standalone_roles()`, `resolve_standalone_role_doc()`, `clear_missing_namespace()` | `resolution.py` |
@@ -390,6 +390,11 @@ cache and does not persist results. Only explicit generation/package operations
 write skill artifacts/manifests. This preserves its read-only annotation and
 avoids cross-workspace cache reuse (#275); repeated inspection may recompute
 the batched metadata rather than return a cached overview.
+
+The exported `load_cached_manifest()` reader and
+`SessionManager.all_installed_collections` property remain compatibility APIs,
+with dedicated tests, but have no server request-path callers. Retaining them
+does not authorize shared-cache reuse or cross-handle resource enumeration.
 
 Additional module-level caches:
 

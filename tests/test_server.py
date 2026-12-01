@@ -687,8 +687,7 @@ class TestNamespaceValidation:
     async def test_accepts_valid_namespace(self, mock_ansible_doc):
         mock_ansible_doc.return_value = json.dumps({})
         from ansible_know.server import get_collection_manifest
-        with patch("ansible_know.collection_manifest.load_cached_manifest", return_value=None):
-            result = await get_collection_manifest("ansible.builtin")
+        result = await get_collection_manifest("ansible.builtin")
         assert "error" in result  # empty collection, but validation passed
 
 
@@ -2456,9 +2455,8 @@ class TestGetCollectionManifestWithRoles:
 
         mock_ansible_doc.side_effect = side_effect
 
-        with patch("ansible_know.collection_manifest.load_cached_manifest", return_value=None):
-            from ansible_know.server import get_collection_manifest
-            result = await get_collection_manifest("fedora.linux_system_roles")
+        from ansible_know.server import get_collection_manifest
+        result = await get_collection_manifest("fedora.linux_system_roles")
 
         assert "roles" in result
         assert "role_count" in result
@@ -2476,9 +2474,8 @@ class TestGetCollectionManifestWithRoles:
 
         mock_ansible_doc.side_effect = side_effect
 
-        with patch("ansible_know.collection_manifest.load_cached_manifest", return_value=None):
-            from ansible_know.server import get_collection_manifest
-            result = await get_collection_manifest("ansible.builtin")
+        from ansible_know.server import get_collection_manifest
+        result = await get_collection_manifest("ansible.builtin")
 
         assert "error" not in result
         assert result["module_count"] == 4
