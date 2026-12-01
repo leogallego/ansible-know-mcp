@@ -1,4 +1,4 @@
-"""Tests for ansible_know.text_utils AsciiDoc conversion."""
+"""Tests for AsciiDoc conversion and code-aware RTD Markdown cleaning."""
 
 import pytest
 
@@ -99,4 +99,24 @@ def test_clean_rtd_selects_real_title_after_code_without_dropping_examples(prefi
     raw = prefix + "   # Actual [¶](#actual)\n\nBody."
     result = clean_rtd_markdown(raw)
     assert result == (prefix + "   # Actual\n\nBody.", "Actual")
+    assert clean_rtd_markdown(result[0]) == result
+
+
+@pytest.mark.parametrize("raw", [
+    "```html\n<!DOCTYPE html>\n```",
+    "    <!DOCTYPE html>",
+    "# Guide\n\n\n\n```html\n<!DOCTYPE html>\n```",
+])
+def test_clean_rtd_does_not_remove_doctype_from_code(raw):
+    content, title = clean_rtd_markdown(raw)
+    assert "<!DOCTYPE html>" in content
+    assert clean_rtd_markdown(content) == (content, title)
+
+
+@pytest.mark.parametrize("indent", [" \t", "  \t", "   \t"])
+def test_clean_rtd_keeps_tab_expanded_code_before_title(indent):
+    code = f"{indent}# Literal [¶](#literal)"
+    raw = f"{code}\n\n# Real\n\nBody."
+    result = clean_rtd_markdown(raw)
+    assert result == (raw, "Real")
     assert clean_rtd_markdown(result[0]) == result

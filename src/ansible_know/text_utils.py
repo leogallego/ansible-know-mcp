@@ -52,11 +52,6 @@ def clean_rtd_markdown(raw: str) -> tuple[str, str]:
         return "", ""
 
     lines = raw.split("\n")
-    for i, line in enumerate(lines[:5]):
-        if _DOCTYPE_RE.search(line):
-            lines[i] = ""
-            break
-
     cleaned: list[str] = []
     fence = ""
     indented_code = False
@@ -64,6 +59,7 @@ def clean_rtd_markdown(raw: str) -> tuple[str, str]:
     title_index: int | None = None
     code_index: int | None = None
     for line in lines:
+        indent = line[:len(line) - len(line.lstrip(" \t"))]
         was_fenced = bool(fence)
         marker = _FENCE_RE.match(line)
         if marker:
@@ -75,7 +71,7 @@ def clean_rtd_markdown(raw: str) -> tuple[str, str]:
         if was_fenced or marker:
             is_code = True
             indented_code = False
-        elif line.startswith(("    ", "\t")):
+        elif len(indent.expandtabs(4)) >= 4:
             is_code = True
             indented_code = True
         else:
@@ -86,6 +82,8 @@ def clean_rtd_markdown(raw: str) -> tuple[str, str]:
             if code_index is None and line.strip():
                 code_index = len(cleaned)
             cleaned.append(line)
+            continue
+        if _DOCTYPE_RE.match(line.lstrip()):
             continue
         if not line.strip():
             if cleaned and cleaned[-1] != "":
