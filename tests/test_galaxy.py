@@ -606,6 +606,76 @@ class TestDetailEnrichmentFailure:
         assert all(c["download_count"] == 0 for c in result["collections"])
 
 
+class TestDetailCache:
+    """#292: per-collection detail responses are cached per server identity."""
+
+    def _detail_http_counter(self, detail_response=None):
+        """Mock Galaxy HTTP, counting detail-endpoint calls.
+
+        ``detail_response`` is returned by the detail endpoint, or
+        raised if it is an exception instance.
+        """
+        async def mock_api_get(self_client, path, params=None, timeout=None):
+            if "search/collection-versions" in path:
+                return SAMPLE_SEARCH_RESPONSE
+            self.detail_calls += 1
+            if isinstance(detail_response, BaseException):
+                raise detail_response
+            return detail_response or SAMPLE_DETAIL_RESPONSE
+
+        self.detail_calls = 0
+        return _mock_search_context(mock_api_get)
+
+    @pytest.mark.asyncio
+    async def test_direct_calls_cached(self):
+        with self._detail_http_counter():
+            client = _skip_discovery(GalaxyClient())
+            first = await client._get_collection_detail("netbox", "netbox")
+            second = await client._get_collection_detail("netbox", "netbox")
+        assert self.detail_calls == 1, "warm detail call must not hit the API"
+        assert second == first
+
+    @pytest.mark.asyncio
+    async def test_failure_not_cached(self):
+        with self._detail_http_counter(GalaxyError("detail failed")):
+            client = _skip_discovery(GalaxyClient())
+            with pytest.raises(GalaxyError):
+                await client._get_collection_detail("netbox", "netbox")
+            with pytest.raises(GalaxyError):
+                await client._get_collection_detail("netbox", "netbox")
+        assert self.detail_calls == 2, "failures must never be cached"
+
+    @pytest.mark.asyncio
+    async def test_mutation_safe(self):
+        with self._detail_http_counter():
+            client = _skip_discovery(GalaxyClient())
+            first = await client._get_collection_detail("netbox", "netbox")
+            first["download_count"] = 999999
+            second = await client._get_collection_detail("netbox", "netbox")
+        assert second["download_count"] == 11999959, (
+            "cache must not observe caller mutations"
+        )
+
+    @pytest.mark.asyncio
+    async def test_clear_cache_invalidates(self):
+        with self._detail_http_counter():
+            client = _skip_discovery(GalaxyClient())
+            await client._get_collection_detail("netbox", "netbox")
+            clear_cache()
+            await client._get_collection_detail("netbox", "netbox")
+        assert self.detail_calls == 2, "clear_cache must force a detail refetch"
+
+    @pytest.mark.asyncio
+    async def test_detail_shared_across_different_queries(self):
+        # Two different queries (search-cache misses) that both resolve
+        # to the same collection must hit the detail endpoint only once.
+        with self._detail_http_counter():
+            client = _skip_discovery(GalaxyClient())
+            await client.search_collections("netbox")
+            await client.search_collections("network ipam")
+        assert self.detail_calls == 1
+
+
 SAMPLE_DOCS_BLOB = {
     "docs_blob": {
         "contents": [

@@ -818,6 +818,11 @@ async def search_docs(
     Returns up to 20 matching entries with title, summary, topic, audience, lines, source, and raw URL.
     On failure returns {"error": str}.
 
+    Multi-word queries first match entries containing every word (AND);
+    if nothing matches exactly, a relaxed pass returns ranked partial
+    matches (ranked by how many words hit the title, summary, and
+    topics) instead of returning empty (#291).
+
     Choose ``source`` by corpus:
     - ansible-core (or omit): official HOWTO — playbooks, vault, inventory syntax
     - ansible-lint: rules and profiles

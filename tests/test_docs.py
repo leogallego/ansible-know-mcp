@@ -158,6 +158,135 @@ class TestSearchDocsFileLoading:
         assert any("version" in r.message.lower() for r in caplog.records)
 
 
+RELAXED_MANIFEST_A = {
+    "version": "2.0",
+    "generated": "2026-01-01T00:00:00Z",
+    "base_url": "https://docs.example.com",
+    "files": [
+        {
+            "path": "cop/playbooks.html",
+            "topic": "playbooks",
+            "title": "Playbooks good practices",
+            "summary": "Best practices for writing Ansible playbooks",
+            "audience": "author",
+            "lines": 300,
+        },
+        {
+            "path": "cop/structures.html",
+            "topic": "structures",
+            "title": "Automation structures",
+            "summary": "Directory structures for Ansible automation",
+            "audience": "author",
+            "lines": 200,
+        },
+    ],
+}
+
+RELAXED_MANIFEST_B = {
+    "version": "2.0",
+    "generated": "2026-01-01T00:00:00Z",
+    "base_url": "https://other.example.com",
+    "files": [
+        {
+            "path": "core/structure.html",
+            "topic": "reference",
+            "title": "Playbook structure",
+            "summary": "How playbooks are structured",
+            "audience": "author",
+            "core": True,
+            "lines": 150,
+        },
+    ],
+}
+
+
+def _write_manifest(tmp_path, name, manifest):
+    p = tmp_path / name
+    p.write_text(json.dumps(manifest))
+    return str(p)
+
+
+class TestSearchDocsRelaxedFallback:
+    """#291: multi-word queries with no AND hit fall back to ranked partials."""
+
+    @pytest.mark.asyncio
+    async def test_relaxed_returns_ranked_partial_matches(self, file_sources):
+        # No single entry contains both "galaxy" and "precedence", so the
+        # AND pass is empty; the relaxed pass must return both entries,
+        # ranked, deterministically.
+        with patch(
+            "ansible_know.docs._search_rtd_api",
+            new_callable=AsyncMock, return_value=[],
+        ):
+            first = await search_docs("galaxy precedence")
+            second = await search_docs("galaxy precedence")
+        assert len(first) == 2
+        assert [r["title"] for r in first] == [
+            "Galaxy User Guide", "Variable Precedence",
+        ]
+        assert first == second, "relaxed results must be deterministic"
+
+    @pytest.mark.asyncio
+    async def test_single_word_no_match_stays_empty(self, file_sources):
+        # Single-token OR == AND, so there is nothing to relax into.
+        with patch(
+            "ansible_know.docs._search_rtd_api",
+            new_callable=AsyncMock, return_value=[],
+        ):
+            results = await search_docs("zzz")
+        assert results == []
+
+    @pytest.mark.asyncio
+    async def test_and_hit_is_unchanged_no_relaxed_noise(self, file_sources):
+        # When the AND pass matches, no relaxed results may be mixed in.
+        results = await search_docs("variable precedence")
+        assert [r["title"] for r in results] == ["Variable Precedence"]
+
+    @pytest.mark.asyncio
+    async def test_relaxed_respects_source_filter(self, tmp_path):
+        sources = {
+            "cop": {
+                "file": _write_manifest(tmp_path, "cop.json", RELAXED_MANIFEST_A),
+                "description": "CoP",
+            },
+            "core": {
+                "file": _write_manifest(tmp_path, "core.json", RELAXED_MANIFEST_B),
+                "description": "Core",
+            },
+        }
+        with patch("ansible_know.docs.get_doc_sources", return_value=sources), \
+             patch(
+                 "ansible_know.docs._search_rtd_api",
+                 new_callable=AsyncMock, return_value=[],
+             ):
+            results = await search_docs(
+                "playbook structure naming", source="cop",
+            )
+        # Both CoP entries partially match; nothing from the core source.
+        titles = {r["title"] for r in results}
+        assert titles == {"Playbooks good practices", "Automation structures"}
+        assert all(r["source"] == "cop" for r in results)
+
+    @pytest.mark.asyncio
+    async def test_relaxed_runs_after_rtd_fallback_yields_nothing(self, file_sources):
+        # RTD fallback stays first: when it returns hits, they win.
+        rtd_hit = [{
+            "title": "RTD full-text hit",
+            "summary": "playbooks",
+            "topic": [],
+            "audience": [],
+            "lines": 10,
+            "source": "ansible-core",
+            "url": "https://docs.ansible.com/x",
+        }]
+        with patch(
+            "ansible_know.docs._search_rtd_api",
+            new_callable=AsyncMock, return_value=rtd_hit,
+        ):
+            results = await search_docs("galaxy precedence")
+        assert [r["title"] for r in results] == ["RTD full-text hit"]
+
+
 class TestManifestSizeLimit:
     @pytest.mark.asyncio
     async def test_rejects_large_content_length_url(self):
@@ -487,7 +616,12 @@ class TestTokenizedSearch:
     async def test_source_key_not_searchable(self, lint_sources):
         """Source dict key name (e.g. 'lint') must not be part of searchable text."""
         with patch("ansible_know.docs._search_rtd_api", new_callable=AsyncMock, return_value=[]):
-            results = await search_docs("lint rules")
+            # Single token: if the source key leaked into the searchable
+            # text, "lint" would match the entry. (#291's relaxed
+            # fallback means multi-word queries can legitimately return
+            # partial hits, so a multi-word empty assertion is no longer
+            # a valid probe for this property.)
+            results = await search_docs("lint")
         assert results == []
 
     @pytest.mark.asyncio

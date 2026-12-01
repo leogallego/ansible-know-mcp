@@ -345,6 +345,11 @@ async def search_docs(
     has_filters = bool(topic or audience or core_only)
     manifest_had_entries = False
 
+    # Gather the filter-passing candidates once so both the primary
+    # AND pass and the relaxed fallback (#291) share one manifest
+    # traversal. Tuples: (src_name, title, summary, topics, audience,
+    # lines, url, searchable).
+    candidates: list[tuple[str, str, str, list[str], list[str], int, str, str]] = []
     for src_name, src_config in sources.items():
         if source and src_name != source:
             continue
@@ -381,16 +386,39 @@ async def search_docs(
                     " ".join(t.lower() for t in entry_topics),
                 )
 
-            if all(w in searchable for w in query_words):
-                results.append({
-                    "title": entry.get("title", ""),
-                    "summary": entry.get("summary", ""),
-                    "topic": entry_topics,
-                    "audience": entry_audience,
-                    "lines": entry.get("lines", 0),
-                    "source": src_name,
-                    "url": entry.get("url", ""),
-                })
+            candidates.append((
+                src_name,
+                entry.get("title", ""),
+                entry.get("summary", ""),
+                entry_topics,
+                entry_audience,
+                entry.get("lines", 0),
+                entry.get("url", ""),
+                searchable,
+            ))
+
+    def _result(
+        src_name: str, title: str, summary: str,
+        entry_topics: list[str], entry_audience: list[str],
+        lines: int, url: str,
+    ) -> SearchDocsEntry:
+        return {
+            "title": title,
+            "summary": summary,
+            "topic": entry_topics,
+            "audience": entry_audience,
+            "lines": lines,
+            "source": src_name,
+            "url": url,
+        }
+
+    for (src_name, title, summary, entry_topics, entry_audience,
+         lines, url, searchable) in candidates:
+        if all(w in searchable for w in query_words):
+            results.append(_result(
+                src_name, title, summary, entry_topics, entry_audience,
+                lines, url,
+            ))
 
             if len(results) >= SEARCH_DOCS_LIMIT:
                 break
@@ -407,6 +435,44 @@ async def search_docs(
                 results.extend(rtd_results)
             except (httpx.HTTPError, ValueError, OSError) as exc:
                 logger.debug("RTD fallback search failed: %s", exc)
+
+    # Relaxed fallback (#291): multi-word queries with no AND hit and no
+    # RTD hit fall back to ranked partial matches (any query token
+    # present). Single-word queries never relax — the OR of one token is
+    # the AND, so an empty result is already the best answer. Scoring:
+    # 2 per token found in the title, 1 in the summary, 1 in the topics;
+    # ties broken deterministically by title then URL.
+    if not results and len(query_words) > 1:
+        relaxed: list[tuple[int, str, str, SearchDocsEntry]] = []
+        for (src_name, title, summary, entry_topics, entry_audience,
+             lines, url, _searchable) in candidates:
+            title_lower = title.lower()
+            summary_lower = summary.lower()
+            topics_lower = " ".join(t.lower() for t in entry_topics)
+            score = 0
+            for word in query_words:
+                if word in title_lower:
+                    score += 2
+                if word in summary_lower:
+                    score += 1
+                if word in topics_lower:
+                    score += 1
+            if score:
+                relaxed.append((
+                    score, title.lower(), url,
+                    _result(
+                        src_name, title, summary, entry_topics,
+                        entry_audience, lines, url,
+                    ),
+                ))
+        if relaxed:
+            logger.info(
+                "search_docs: no exact match for %d-word query; "
+                "returning %d ranked partial matches",
+                len(query_words), len(relaxed),
+            )
+            relaxed.sort(key=lambda item: (-item[0], item[1], item[2]))
+            results = [item[3] for item in relaxed]
 
     return results[:SEARCH_DOCS_LIMIT]
 

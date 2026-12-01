@@ -67,6 +67,17 @@ _search_cache: BoundedCache[tuple[str, str, str, str], dict[str, Any]] = Bounded
     max_size=SEARCH_CACHE_MAX_ENTRIES, ttl=SEARCH_CACHE_TTL_SECONDS,
 )
 
+# Per-collection detail cache (#292): memory-only, keyed by server
+# identity + (namespace, name). Detail payloads are tiny and stable, so
+# caching them means different queries that resolve to the same
+# collection (each a search-cache miss) pay the detail-endpoint cost
+# only once per TTL window. Failures are never cached: GalaxyError
+# propagates before the put. Cleared by clear_cache().
+DETAIL_CACHE_MAX_ENTRIES = 512
+_detail_cache: BoundedCache[tuple[str, str, str, str], dict[str, Any]] = BoundedCache(
+    max_size=DETAIL_CACHE_MAX_ENTRIES, ttl=SEARCH_CACHE_TTL_SECONDS,
+)
+
 _LEGACY_CACHE_FILES = (
     CACHE_DIR / "galaxy-versions.json",
     CACHE_DIR / "galaxy-blobs.json",
@@ -119,6 +130,7 @@ def clear_cache() -> None:
     _version_cache.clear()
     _blob_cache.clear()
     _search_cache.clear()
+    _detail_cache.clear()
 
 
 def _parse_fqcn(module_name: str) -> tuple[str, str, str]:
@@ -510,9 +522,21 @@ class GalaxyClient:
     async def _get_collection_detail(
         self, namespace: str, name: str,
     ) -> dict[str, Any]:
+        cache_key = (*self._cache_identity(), namespace, name)
+        cached = _detail_cache.get(cache_key)
+        if cached is not None:
+            # Deep copy: callers may mutate the returned payload; the
+            # cache must never observe those mutations (#277/#292).
+            return copy.deepcopy(cached)
+
         await self._discover_api_root()
         url = self._build_v3_url("collections", namespace, name)
-        return await self._safe_api_get(url, timeout=TIMEOUT_FAST)
+        detail = await self._safe_api_get(url, timeout=TIMEOUT_FAST)
+        # Deep copy on put: the caller owns the returned dict and may
+        # mutate it after this returns (#292). Failures raise above and
+        # are never cached.
+        _detail_cache.put(cache_key, copy.deepcopy(detail))
+        return detail
 
     async def search_collections(
         self, query: str, tags: str | None = None,
