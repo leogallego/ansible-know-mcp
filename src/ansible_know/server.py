@@ -511,7 +511,7 @@ async def _periodic_version_check(
 
 @_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def search_modules(
-    keyword: Annotated[str, "Search term to match against module names and descriptions"],
+    keyword: Annotated[str, "Search term (multi-word queries match entries containing every word, e.g. 'cisco vlan')"],
     namespace: Annotated[str | None, "Optional collection namespace filter (e.g. 'community.docker')"] = None,
     collection_handle: Annotated[
         str | None, "Session handle returned by ensure_collection. Omit on local stdio; required on remote."
@@ -519,6 +519,10 @@ async def search_modules(
     ctx: Context | None = None,
 ) -> dict[str, str] | ErrorResponse:
     """Find Ansible modules by keyword in name or description. Returns up to 50 matches as {fqcn: short_description}.
+
+    Multi-word queries use AND semantics (every word must match somewhere
+    in the name or description); results are ranked deterministically with
+    stronger name matches first.
 
     Returns: {"module.fqcn": "short description", ...} or {"error": str} on failure.
     """
