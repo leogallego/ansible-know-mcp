@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Nothing yet.
+
+## [0.12.0] - 2026-12-01
+
 ### Changed
 
 - Tool failures now set the MCP `isError: true` flag on the wire. Handlers still return the documented `{"error": str}` dicts (structured payload and text mirror unchanged), so clients parsing error dicts keep working while clients branching on `isError` can now programmatically distinguish failure from success (#276)
