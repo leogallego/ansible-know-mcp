@@ -53,11 +53,12 @@ def test_clean_asciidoc_synthetic_fixture():
     "\uf0c1",
     "¶",
 ])
-def test_clean_rtd_heading_permalink_variants(suffix):
-    raw = f"# Rules {suffix}\n\nBody.\n\n## YAML {suffix}\n\nMore."
+@pytest.mark.parametrize("indent", ["", " ", "  ", "   "])
+def test_clean_rtd_heading_permalink_variants(suffix, indent):
+    raw = f"{indent}# Rules {suffix}\n\nBody.\n\n{indent}## YAML {suffix}\n\nMore."
     content, title = clean_rtd_markdown(raw)
     assert title == "Rules"
-    assert content == "# Rules\n\nBody.\n\n## YAML\n\nMore."
+    assert content == f"{indent}# Rules\n\nBody.\n\n{indent}## YAML\n\nMore."
     assert clean_rtd_markdown(content) == (content, title)
 
 
@@ -74,3 +75,28 @@ def test_clean_rtd_preserves_fenced_examples(fence):
     assert title == "Guide"
     assert "## Example [¶](#example)" in content
     assert content.endswith("## Real")
+
+
+@pytest.mark.parametrize("raw", [
+    "    # Literal [¶](#literal)",
+    "\t# Literal [¶](#literal)",
+    "```markdown\n# Example [¶](#example)\n```",
+    "~~~markdown\n# Example [¶](#example)\n~~~",
+    "# Guide\n\n```markdown\n# Example [¶](#example)\n\n\n\n```",
+    "# Guide\n\n    # Example [¶](#example)\n\n    Body.",
+])
+def test_clean_rtd_preserves_code_and_is_idempotent(raw):
+    result = clean_rtd_markdown(raw)
+    assert result == (raw, "Guide" if raw.startswith("# Guide") else "")
+    assert clean_rtd_markdown(result[0]) == result
+
+
+@pytest.mark.parametrize("prefix", [
+    "```markdown\n# Example [¶](#example)\n```\n\n",
+    "    # Example [¶](#example)\n\n",
+])
+def test_clean_rtd_selects_real_title_after_code_without_dropping_examples(prefix):
+    raw = prefix + "   # Actual [¶](#actual)\n\nBody."
+    result = clean_rtd_markdown(raw)
+    assert result == (prefix + "   # Actual\n\nBody.", "Actual")
+    assert clean_rtd_markdown(result[0]) == result

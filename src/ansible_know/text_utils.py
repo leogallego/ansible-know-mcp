@@ -38,7 +38,8 @@ _ASCIIDOC_ADMONITION_LABELS = {
     "IMPORTANT": "Important",
 }
 _PERMALINK_RE = re.compile(r"[ \t]*(?:\[[¶]\]\([^)\n]*#[^)\n]*\)|[¶])[ \t]*$")
-_HEADING_RE = re.compile(r"^#{1,6}[ \t]+")
+_HEADING_RE = re.compile(r"^ {0,3}#{1,6}[ \t]+")
+_RTD_H1_RE = re.compile(r"^ {0,3}#[ \t]+(.+?)(?:[ \t]*\{#[\w-]+\})?[ \t]*$")
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
@@ -56,8 +57,14 @@ def clean_rtd_markdown(raw: str) -> tuple[str, str]:
             lines[i] = ""
             break
 
+    cleaned: list[str] = []
     fence = ""
-    for i, line in enumerate(lines):
+    indented_code = False
+    title = ""
+    title_index: int | None = None
+    code_index: int | None = None
+    for line in lines:
+        was_fenced = bool(fence)
         marker = _FENCE_RE.match(line)
         if marker:
             delimiter, trailing = marker.groups()
@@ -65,21 +72,43 @@ def clean_rtd_markdown(raw: str) -> tuple[str, str]:
                 fence = delimiter
             elif delimiter[0] == fence[0] and len(delimiter) >= len(fence) and not trailing.strip():
                 fence = ""
+        if was_fenced or marker:
+            is_code = True
+            indented_code = False
+        elif line.startswith(("    ", "\t")):
+            is_code = True
+            indented_code = True
+        else:
+            is_code = indented_code and not line.strip()
+            if line.strip():
+                indented_code = False
+        if is_code:
+            if code_index is None and line.strip():
+                code_index = len(cleaned)
+            cleaned.append(line)
             continue
-        if not fence and _HEADING_RE.match(line):
-            lines[i] = _PERMALINK_RE.sub("", line)
+        if not line.strip():
+            if cleaned and cleaned[-1] != "":
+                cleaned.append("")
+            continue
+        if _HEADING_RE.match(line):
+            line = _PERMALINK_RE.sub("", line)
+            match = _RTD_H1_RE.match(line)
+            if match and title_index is None:
+                title_index = len(cleaned)
+                title = match.group(1).strip()
+        cleaned.append(line)
 
-    text = "\n".join(lines)
-
-    match = _H1_RE.search(text)
-    if match:
-        text = text[match.start():]
-        title = match.group(1).strip()
-    else:
-        title = ""
-
-    text = _EXCESS_BLANKS_RE.sub("\n\n", text)
-    return text.strip(), title
+    # Trim navigation before the title, but never discard a preceding example.
+    start = title_index if title_index is not None else 0
+    if code_index is not None:
+        start = min(start, code_index)
+    end = len(cleaned)
+    while start < end and not cleaned[start].strip():
+        start += 1
+    while end > start and not cleaned[end - 1].strip():
+        end -= 1
+    return "\n".join(cleaned[start:end]), title
 
 
 _RH_COPY_LINK_RE = re.compile(
