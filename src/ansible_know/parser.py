@@ -339,6 +339,58 @@ def list_modules(
     return modules
 
 
+def _filter_by_keyword(
+    items: dict[str, str], keyword: str,
+) -> dict[str, str]:
+    """Filter name->description entries by a keyword (#273).
+
+    Semantics:
+    - The keyword is lowercased and tokenized on whitespace.
+    - **Single token** preserves the historical behavior exactly: a
+      case-insensitive substring test against the name or description,
+      with results in the input's iteration order.
+    - **Multiple tokens** use AND semantics: every token must appear
+      (case-insensitive substring) in the name or the description.
+      Results are ranked deterministically — entries with more tokens
+      in the name first (name hits count double), then description
+      hits, ties broken by name ascending.
+    - A blank keyword matches everything (legacy behavior: internal
+      callers such as ``generate_collection_skills`` enumerate a
+      collection's full module list this way; the MCP tool boundary
+      rejects blank keywords before reaching this helper).
+
+    Returns a new dict; the input is not mutated.
+    """
+    tokens = keyword.lower().split()
+    if not tokens:
+        # Blank keyword: enumerate everything (legacy "" -substring
+        # behavior; internal callers rely on it — see docstring).
+        return dict(items)
+    if len(tokens) == 1:
+        token = tokens[0]
+        return {
+            name: desc
+            for name, desc in items.items()
+            if token in name.lower() or token in (desc or "").lower()
+        }
+
+    scored: list[tuple[int, str, str]] = []
+    for name, desc in items.items():
+        name_lower = name.lower()
+        desc_lower = (desc or "").lower()
+        matched = all(
+            token in name_lower or token in desc_lower for token in tokens
+        )
+        if not matched:
+            continue
+        name_hits = sum(1 for t in tokens if t in name_lower)
+        desc_hits = sum(1 for t in tokens if t in desc_lower)
+        scored.append((-(2 * name_hits + desc_hits), name, desc))
+
+    scored.sort(key=lambda entry: (entry[0], entry[1]))
+    return {name: desc for _, name, desc in scored}
+
+
 def search_modules(
     keyword: str,
     collection_filter: str | None = None,
@@ -348,7 +400,8 @@ def search_modules(
     """Search modules by keyword in name or description.
 
     Args:
-        keyword: Search term (case-insensitive).
+        keyword: Search term (case-insensitive). Multi-word queries match
+            entries containing every token (#273), ranked deterministically.
         collection_filter: Optional collection to restrict the search.
         collections_path: Optional path to prepend to ANSIBLE_COLLECTIONS_PATH.
 
@@ -356,12 +409,7 @@ def search_modules(
         Filtered dict of matching module names -> descriptions.
     """
     all_modules = list_modules(collection_filter, collections_path=collections_path)
-    keyword_lower = keyword.lower()
-    return {
-        name: desc
-        for name, desc in all_modules.items()
-        if keyword_lower in name.lower() or keyword_lower in (desc or "").lower()
-    }
+    return _filter_by_keyword(all_modules, keyword)
 
 
 def extract_params(module_doc: AnsibleDocPayload) -> list[ParamDict]:
@@ -753,13 +801,7 @@ def search_plugins(
                 f"Last error: {errors[-1]}"
             )
 
-    keyword_lower = keyword.lower()
-    return {
-        name: desc
-        for name, desc in all_plugins.items()
-        if keyword_lower in name.lower() or keyword_lower in (desc or "").lower()
-    }
-
+    return _filter_by_keyword(all_plugins, keyword)
 
 def extract_plugin_metadata(
     plugin_doc: AnsibleDocPayload, plugin_type: str,
