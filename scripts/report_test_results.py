@@ -25,7 +25,9 @@ def summarize(path: Path, *, advisory: bool = False, outcome: str = "unknown") -
     skipped = sum(case.find("skipped") is not None for case in cases)
     passed = len(cases) - failed - skipped
     inconsistent = False
-    for suite in root.iter("testsuite"):
+    for suite in root.iter():
+        if suite.tag not in {"testsuite", "testsuites"}:
+            continue
         suite_cases = list(suite.iter("testcase"))
         counts = {
             "tests": len(suite_cases),

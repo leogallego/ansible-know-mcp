@@ -95,6 +95,39 @@ def test_inconsistent_report_is_not_clean(tmp_path, xml):
     assert "**PASSED**" not in report
 
 
+@pytest.mark.parametrize("aggregate", [
+    'tests="2"', 'failures="1"', 'errors="1"', 'skipped="1"', 'tests="unknown"', 'tests="-1"',
+])
+def test_inconsistent_aggregate_totals_are_not_clean(tmp_path, aggregate):
+    path = tmp_path / "junit.xml"
+    path.write_text(
+        f'<testsuites {aggregate}><testsuite tests="1" failures="0" errors="0" skipped="0">'
+        '<testcase name="ok"/></testsuite></testsuites>'
+    )
+    report, unsuccessful = summarize(path, outcome="success")
+    assert unsuccessful
+    assert "JUnit totals consistent: False" in report
+    assert "**PASSED**" not in report
+
+
+@pytest.mark.parametrize("failed_case", [False, True])
+def test_nested_junit_compares_containers_to_cases_without_double_counting(tmp_path, failed_case):
+    path = tmp_path / "junit.xml"
+    failure_count = int(failed_case)
+    failure = "<failure/>" if failed_case else ""
+    path.write_text(
+        f'<testsuites tests="2" failures="{failure_count}">'
+        f'<testsuite tests="2" failures="{failure_count}">'
+        '<testsuite tests="1"><testcase name="one"/></testsuite>'
+        f'<testsuite tests="1" failures="{failure_count}"><testcase name="two">{failure}</testcase></testsuite>'
+        '</testsuite></testsuites>'
+    )
+    report, unsuccessful = summarize(path, outcome="success")
+    assert unsuccessful is failed_case
+    assert "JUnit totals consistent: True" in report
+    assert f"{2 - failure_count} passed, {failure_count} failed/errors" in report
+
+
 async def test_http_blocker_teardown_catches_swallowed_attempt(tmp_path, monkeypatch):
     import httpx
 
