@@ -354,12 +354,11 @@ def _filter_by_keyword(
       Results are ranked deterministically — entries with more tokens
       in the name first (name hits count double), then description
       hits, ties broken by name ascending.
-    - A blank keyword matches everything: internal callers such as
-      ``generate_collection_skills`` enumerate a collection's full
-      module list by passing ``""`` (the MCP tool boundary rejects
-      blank and whitespace-only keywords before reaching this
-      helper). Note only ``""`` is a true enumerate-all; a
-      whitespace-only string tokenizes the same way.
+    - A blank or whitespace-only keyword matches everything: internal
+      callers such as ``generate_collection_skills`` enumerate a
+      collection's full module list by passing ``""``. Neither is
+      reachable via MCP — the tool boundary rejects blank and
+      whitespace-only keywords before this helper runs.
 
     Returns a new dict; the input is not mutated.
     """

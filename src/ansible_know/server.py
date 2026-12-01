@@ -511,7 +511,11 @@ async def _periodic_version_check(
 
 @_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def search_modules(
-    keyword: Annotated[str, "Search term (multi-word queries match entries containing every word, e.g. 'cisco vlan')"],
+    keyword: Annotated[
+        str,
+        "Search term (multi-word queries match entries containing every word, e.g. 'cisco vlan'). "
+        "If you get no results, retry with fewer words.",
+    ],
     namespace: Annotated[str | None, "Optional collection namespace filter (e.g. 'community.docker')"] = None,
     collection_handle: Annotated[
         str | None, "Session handle returned by ensure_collection. Omit on local stdio; required on remote."
@@ -554,7 +558,8 @@ async def search_modules(
 async def search_plugins(
     keyword: Annotated[
         str,
-        "Search term (multi-word queries match entries containing every word, e.g. 'netbox lookup')",
+        "Search term (multi-word queries match entries containing every word, e.g. 'netbox lookup'). "
+        "If you get no results, retry with fewer words.",
     ],
     plugin_type: Annotated[
         str | None,

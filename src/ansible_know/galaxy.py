@@ -173,6 +173,10 @@ class GalaxyClient:
 
         Server name distinguishes configs that share a URL but use
         different credentials (typical ansible.cfg ``galaxy_server.*``).
+        Tokens/usernames are deliberately excluded: from
+        ``load_galaxy_servers`` a name uniquely determines its
+        credentials, so (URL, name) cannot collide across auth contexts
+        in current code paths.
         """
         return (_normalize_cache_base_url(self._base), self.server_name or "")
 

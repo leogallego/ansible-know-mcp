@@ -423,6 +423,24 @@ class TestSearchCollectionsCache:
             assert self.search_calls == 2, "different servers must not share cache"
 
     @pytest.mark.asyncio
+    async def test_same_url_different_server_name_partition(self):
+        # _cache_identity's stated purpose: distinguish configs that share
+        # a URL but use different credentials (same ansible.cfg URL,
+        # different galaxy_server.* sections). server_name must partition
+        # the cache even when the base URL is identical.
+        with self._search_http_counter():
+            client_a = _skip_discovery(GalaxyClient(server_name="prod"))
+            client_b = _skip_discovery(GalaxyClient(server_name="staging"))
+            await client_a.search_collections("netbox")
+            await client_b.search_collections("netbox")
+            assert self.search_calls == 2, (
+                "same URL with different server_name must not share cache"
+            )
+            # Same name again → cache hit.
+            await client_a.search_collections("netbox")
+            assert self.search_calls == 2
+
+    @pytest.mark.asyncio
     async def test_error_is_not_cached_as_empty(self):
         from ansible_know.errors import GalaxyError
 
