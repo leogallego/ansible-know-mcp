@@ -818,6 +818,11 @@ async def search_docs(
     Returns up to 20 matching entries with title, summary, topic, audience, lines, source, and raw URL.
     On failure returns {"error": str}.
 
+    Multi-word queries first match entries containing every word (AND);
+    if nothing matches exactly, a relaxed pass returns ranked partial
+    matches (ranked by how many words hit the title, summary, and
+    topics) instead of returning empty (#291).
+
     Choose ``source`` by corpus:
     - ansible-core (or omit): official HOWTO — playbooks, vault, inventory syntax
     - ansible-lint: rules and profiles
@@ -1994,7 +1999,8 @@ _VALID_CACHE_SCOPES = {"galaxy", "docs"}
 async def clear_cache(
     scope: Annotated[
         str | None,
-        "Cache scope to clear: 'galaxy' (version + docs-blob + standalone-role v1 + collection-search results), "
+        "Cache scope to clear: 'galaxy' (version + docs-blob + standalone-role v1 + "
+        "collection-search results + collection details), "
         "'docs' (doc manifests), "
         "or omit to clear all caches.",
     ] = None,
@@ -2002,7 +2008,8 @@ async def clear_cache(
     """Clear server caches.
 
     Clears Galaxy version/docs-blob caches, standalone-role v1 caches,
-    doc manifest/page caches, or both.
+    collection-search and collection-detail caches, doc manifest/page
+    caches, or both.
     Useful when cached data becomes stale during long-running sessions.
     """
     logger.info("clear_cache scope=%r", scope)
@@ -2015,7 +2022,10 @@ async def clear_cache(
         if scope in (None, "galaxy"):
             from ansible_know import galaxy
             galaxy.clear_cache()
-            cleared.extend(["galaxy_versions", "galaxy_blobs", "galaxy_search"])
+            cleared.extend([
+                "galaxy_versions", "galaxy_blobs", "galaxy_search",
+                "galaxy_details",
+            ])
             from ansible_know import galaxy_v1
             galaxy_v1.clear_cache()
             cleared.append("galaxy_v1")

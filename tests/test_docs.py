@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -10,6 +11,7 @@ import httpx
 import pytest
 
 import ansible_know.docs as docs_mod
+from ansible_know.config import SEARCH_DOCS_LIMIT
 from ansible_know.docs import (
     _search_rtd_api,
     clear_cache,
@@ -156,6 +158,358 @@ class TestSearchDocsFileLoading:
             results = await search_docs("playbook")
         assert len(results) >= 1
         assert any("version" in r.message.lower() for r in caplog.records)
+
+
+RELAXED_MANIFEST_A = {
+    "version": "2.0",
+    "generated": "2026-01-01T00:00:00Z",
+    "base_url": "https://docs.example.com",
+    "files": [
+        {
+            "path": "cop/playbooks.html",
+            "topic": "playbooks",
+            "title": "Playbooks good practices",
+            "summary": "Best practices for writing Ansible playbooks",
+            "audience": "author",
+            "lines": 300,
+        },
+        {
+            "path": "cop/structures.html",
+            "topic": "structures",
+            "title": "Automation structures",
+            "summary": "Directory structures for Ansible automation",
+            "audience": "author",
+            "lines": 200,
+        },
+    ],
+}
+
+RELAXED_MANIFEST_B = {
+    "version": "2.0",
+    "generated": "2026-01-01T00:00:00Z",
+    "base_url": "https://other.example.com",
+    "files": [
+        {
+            "path": "core/structure.html",
+            "topic": "reference",
+            "title": "Playbook structure",
+            "summary": "How playbooks are structured",
+            "audience": "author",
+            "core": True,
+            "lines": 150,
+        },
+    ],
+}
+
+
+def _write_manifest(tmp_path, name, manifest):
+    p = tmp_path / name
+    p.write_text(json.dumps(manifest))
+    return str(p)
+
+
+RELAXED_FILTER_MANIFEST = {
+    "version": "2.0",
+    "generated": "2026-01-01T00:00:00Z",
+    "base_url": "https://filter.example.com",
+    "files": [
+        {
+            "path": "alpha.html",
+            "topic": "guide",
+            "title": "Alpha guide",
+            "summary": "Alpha covers getting started",
+            "audience": "author",
+            "core": True,
+            "lines": 10,
+        },
+        {
+            "path": "beta.html",
+            "topic": "reference",
+            "title": "Beta reference",
+            "summary": "Beta covers advanced usage",
+            "audience": "beginner",
+            "core": False,
+            "lines": 20,
+        },
+    ],
+}
+
+
+class TestSearchDocsRelaxedFallback:
+    """#291: multi-word queries with no AND hit fall back to ranked partials."""
+
+    @pytest.mark.asyncio
+    async def test_relaxed_returns_ranked_partial_matches(self, file_sources):
+        # No single entry contains both "galaxy" and "precedence", so the
+        # AND pass is empty; the relaxed pass must return both entries,
+        # ranked, deterministically.
+        with patch(
+            "ansible_know.docs._search_rtd_api",
+            new_callable=AsyncMock, return_value=[],
+        ):
+            first = await search_docs("galaxy precedence")
+            second = await search_docs("galaxy precedence")
+        assert len(first) == 2
+        assert [r["title"] for r in first] == [
+            "Galaxy User Guide", "Variable Precedence",
+        ]
+        assert first == second, "relaxed results must be deterministic"
+
+    @pytest.mark.asyncio
+    async def test_single_word_no_match_stays_empty(self, file_sources):
+        # Single-token OR == AND, so there is nothing to relax into.
+        with patch(
+            "ansible_know.docs._search_rtd_api",
+            new_callable=AsyncMock, return_value=[],
+        ):
+            results = await search_docs("zzz")
+        assert results == []
+
+    @pytest.mark.asyncio
+    async def test_and_hit_is_unchanged_no_relaxed_noise(self, file_sources):
+        # When the AND pass matches, no relaxed results may be mixed in.
+        results = await search_docs("variable precedence")
+        assert [r["title"] for r in results] == ["Variable Precedence"]
+
+    @pytest.mark.asyncio
+    async def test_relaxed_respects_source_filter(self, tmp_path):
+        sources = {
+            "cop": {
+                "file": _write_manifest(tmp_path, "cop.json", RELAXED_MANIFEST_A),
+                "description": "CoP",
+            },
+            "core": {
+                "file": _write_manifest(tmp_path, "core.json", RELAXED_MANIFEST_B),
+                "description": "Core",
+            },
+        }
+        with patch("ansible_know.docs.get_doc_sources", return_value=sources), \
+             patch(
+                 "ansible_know.docs._search_rtd_api",
+                 new_callable=AsyncMock, return_value=[],
+             ):
+            results = await search_docs(
+                "playbook structure naming", source="cop",
+            )
+        # Both CoP entries partially match; nothing from the core source.
+        titles = {r["title"] for r in results}
+        assert titles == {"Playbooks good practices", "Automation structures"}
+        assert all(r["source"] == "cop" for r in results)
+
+    @pytest.mark.asyncio
+    async def test_relaxed_runs_after_rtd_fallback_yields_nothing(self, file_sources):
+        # RTD fallback stays first: when it returns hits, they win.
+        rtd_hit = [{
+            "title": "RTD full-text hit",
+            "summary": "playbooks",
+            "topic": [],
+            "audience": [],
+            "lines": 10,
+            "source": "ansible-core",
+            "url": "https://docs.ansible.com/x",
+        }]
+        with patch(
+            "ansible_know.docs._search_rtd_api",
+            new_callable=AsyncMock, return_value=rtd_hit,
+        ):
+            results = await search_docs("galaxy precedence")
+        assert [r["title"] for r in results] == ["RTD full-text hit"]
+
+    @pytest.mark.asyncio
+    async def test_relaxed_respects_topic_filter(self, tmp_path):
+        sources = {"f": {
+            "file": _write_manifest(tmp_path, "f.json", RELAXED_FILTER_MANIFEST),
+            "description": "Filter",
+        }}
+        with patch("ansible_know.docs.get_doc_sources", return_value=sources), \
+             patch(
+                 "ansible_know.docs._search_rtd_api",
+                 new_callable=AsyncMock, return_value=[],
+             ):
+            results = await search_docs("alpha beta naming", topic="guide")
+        assert [r["title"] for r in results] == ["Alpha guide"]
+
+    @pytest.mark.asyncio
+    async def test_relaxed_respects_audience_filter(self, tmp_path):
+        sources = {"f": {
+            "file": _write_manifest(tmp_path, "f.json", RELAXED_FILTER_MANIFEST),
+            "description": "Filter",
+        }}
+        with patch("ansible_know.docs.get_doc_sources", return_value=sources), \
+             patch(
+                 "ansible_know.docs._search_rtd_api",
+                 new_callable=AsyncMock, return_value=[],
+             ):
+            results = await search_docs("alpha beta naming", audience="author")
+        assert [r["title"] for r in results] == ["Alpha guide"]
+
+    @pytest.mark.asyncio
+    async def test_relaxed_respects_core_only_filter(self, tmp_path):
+        sources = {"f": {
+            "file": _write_manifest(tmp_path, "f.json", RELAXED_FILTER_MANIFEST),
+            "description": "Filter",
+        }}
+        with patch("ansible_know.docs.get_doc_sources", return_value=sources), \
+             patch(
+                 "ansible_know.docs._search_rtd_api",
+                 new_callable=AsyncMock, return_value=[],
+             ):
+            results = await search_docs("alpha beta naming", core_only=True)
+        assert [r["title"] for r in results] == ["Alpha guide"]
+
+    @pytest.mark.asyncio
+    async def test_relaxed_activation_logs_info(self, file_sources, caplog):
+        with caplog.at_level(logging.INFO, logger="ansible_know"):
+            with patch(
+                "ansible_know.docs._search_rtd_api",
+                new_callable=AsyncMock, return_value=[],
+            ):
+                await search_docs("galaxy precedence")
+        relaxed_logs = [
+            r for r in caplog.records
+            if "partial matches" in r.getMessage()
+        ]
+        assert relaxed_logs, "relaxed activation must log at INFO"
+
+    @pytest.mark.asyncio
+    async def test_relaxed_title_match_outranks_summary_match(self, tmp_path):
+        # Pins the title weight: a token in the title (2) must outrank
+        # the same token in only the summary (1). With equal weights both
+        # score 1 and the alphabetical tie-break would reverse this order.
+        manifest = {
+            "version": "2.0",
+            "generated": "2026-01-01T00:00:00Z",
+            "base_url": "https://weight.example.com",
+            "files": [
+                {
+                    "path": "z.html",
+                    "topic": "guide",
+                    "title": "Other page",
+                    "summary": "widget things explained",
+                    "audience": "author",
+                    "core": True,
+                    "lines": 5,
+                },
+                {
+                    "path": "a.html",
+                    "topic": "guide",
+                    "title": "Widget guide",
+                    "summary": "nothing relevant here",
+                    "audience": "author",
+                    "core": True,
+                    "lines": 5,
+                },
+            ],
+        }
+        sources = {"f": {
+            "file": _write_manifest(tmp_path, "weight.json", manifest),
+            "description": "Weight",
+        }}
+        with patch("ansible_know.docs.get_doc_sources", return_value=sources), \
+             patch(
+                 "ansible_know.docs._search_rtd_api",
+                 new_callable=AsyncMock, return_value=[],
+             ):
+            results = await search_docs("widget naming")
+        assert [r["title"] for r in results] == ["Widget guide", "Other page"]
+
+    @pytest.mark.asyncio
+    async def test_relaxed_url_tiebreak_deterministic(self, tmp_path):
+        # Equal score and equal title → the URL decides. The manifest
+        # lists the b-URL entry first so insertion order would produce
+        # the opposite (wrong) order if the URL tie-break were removed.
+        manifest = {
+            "version": "2.0",
+            "generated": "2026-01-01T00:00:00Z",
+            "base_url": "https://tie.example.com",
+            "files": [
+                {
+                    "path": "b.html",
+                    "topic": "guide",
+                    "title": "Same title",
+                    "summary": "widget one",
+                    "audience": "author",
+                    "core": True,
+                    "lines": 5,
+                },
+                {
+                    "path": "a.html",
+                    "topic": "guide",
+                    "title": "Same title",
+                    "summary": "widget two",
+                    "audience": "author",
+                    "core": True,
+                    "lines": 5,
+                },
+            ],
+        }
+        sources = {"f": {
+            "file": _write_manifest(tmp_path, "tie.json", manifest),
+            "description": "Tie",
+        }}
+        with patch("ansible_know.docs.get_doc_sources", return_value=sources), \
+             patch(
+                 "ansible_know.docs._search_rtd_api",
+                 new_callable=AsyncMock, return_value=[],
+             ):
+            results = await search_docs("widget naming")
+        assert [r["url"] for r in results] == [
+            "https://tie.example.com/a.html",
+            "https://tie.example.com/b.html",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_relaxed_payload_keys_exact(self, file_sources):
+        # The relaxed pass must not extend or drop payload keys —
+        # SearchDocsEntry has a fixed shape.
+        with patch(
+            "ansible_know.docs._search_rtd_api",
+            new_callable=AsyncMock, return_value=[],
+        ):
+            results = await search_docs("galaxy precedence")
+        assert results
+        expected = {"title", "summary", "topic", "audience", "lines", "source", "url"}
+        for entry in results:
+            assert set(entry.keys()) == expected
+
+    @pytest.mark.asyncio
+    async def test_relaxed_truncated_to_limit(self, tmp_path, caplog):
+        files = [
+            {
+                "path": f"p{i}.html",
+                "topic": "guide",
+                "title": f"Widget guide {i}",
+                "summary": "widget things explained",
+                "audience": "author",
+                "core": True,
+                "lines": 1,
+            }
+            for i in range(25)
+        ]
+        manifest = {
+            "version": "2.0",
+            "generated": "2026-01-01T00:00:00Z",
+            "base_url": "https://limit.example.com",
+            "files": files,
+        }
+        sources = {"f": {
+            "file": _write_manifest(tmp_path, "limit.json", manifest),
+            "description": "Limit",
+        }}
+        with patch("ansible_know.docs.get_doc_sources", return_value=sources), \
+             patch(
+                 "ansible_know.docs._search_rtd_api",
+                 new_callable=AsyncMock, return_value=[],
+             ), caplog.at_level(logging.INFO, logger="ansible_know"):
+            results = await search_docs("widget gadget naming")
+        assert len(results) == SEARCH_DOCS_LIMIT
+        # The activation log must report the truncated returned count and
+        # the true found count, at INFO level.
+        logs = [r for r in caplog.records if "partial matches" in r.getMessage()]
+        assert len(logs) == 1
+        assert logs[0].levelno == logging.INFO
+        assert "returning 20 ranked partial matches" in logs[0].getMessage()
+        assert "(of 25 found)" in logs[0].getMessage()
 
 
 class TestManifestSizeLimit:
@@ -487,7 +841,12 @@ class TestTokenizedSearch:
     async def test_source_key_not_searchable(self, lint_sources):
         """Source dict key name (e.g. 'lint') must not be part of searchable text."""
         with patch("ansible_know.docs._search_rtd_api", new_callable=AsyncMock, return_value=[]):
-            results = await search_docs("lint rules")
+            # Single token: if the source key leaked into the searchable
+            # text, "lint" would match the entry. (#291's relaxed
+            # fallback means multi-word queries can legitimately return
+            # partial hits, so a multi-word empty assertion is no longer
+            # a valid probe for this property.)
+            results = await search_docs("lint")
         assert results == []
 
     @pytest.mark.asyncio

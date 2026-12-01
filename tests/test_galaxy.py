@@ -1,6 +1,7 @@
 """Tests for ansible_know.galaxy."""
 
 import asyncio
+import copy
 import time
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -604,6 +605,126 @@ class TestDetailEnrichmentFailure:
 
         assert result["count"] == 2
         assert all(c["download_count"] == 0 for c in result["collections"])
+
+
+class TestDetailCache:
+    """#292: per-collection detail responses are cached per server identity."""
+
+    def _detail_http_counter(self, detail_response=None):
+        """Mock Galaxy HTTP, counting detail-endpoint calls.
+
+        ``detail_response`` is returned by the detail endpoint, or
+        raised if it is an exception instance.
+        """
+        async def mock_api_get(self_client, path, params=None, timeout=None):
+            if "search/collection-versions" in path:
+                return SAMPLE_SEARCH_RESPONSE
+            self.detail_calls += 1
+            if isinstance(detail_response, BaseException):
+                raise detail_response
+            # Deep copy: the mock must hand out a fresh object per call so
+            # a test mutating a returned result cannot corrupt the shared
+            # module-level fixture (or other tests) — mirrors how the
+            # real HTTP layer parses a fresh dict per response.
+            return copy.deepcopy(detail_response or SAMPLE_DETAIL_RESPONSE)
+
+        self.detail_calls = 0
+        return _mock_search_context(mock_api_get)
+
+    @pytest.mark.asyncio
+    async def test_direct_calls_cached(self):
+        with self._detail_http_counter():
+            client = _skip_discovery(GalaxyClient())
+            first = await client._get_collection_detail("netbox", "netbox")
+            second = await client._get_collection_detail("netbox", "netbox")
+        assert self.detail_calls == 1, "warm detail call must not hit the API"
+        assert second == first
+
+    @pytest.mark.asyncio
+    async def test_failure_not_cached(self):
+        with self._detail_http_counter(GalaxyError("detail failed")):
+            client = _skip_discovery(GalaxyClient())
+            with pytest.raises(GalaxyError):
+                await client._get_collection_detail("netbox", "netbox")
+            with pytest.raises(GalaxyError):
+                await client._get_collection_detail("netbox", "netbox")
+        assert self.detail_calls == 2, "failures must never be cached"
+
+    @pytest.mark.asyncio
+    async def test_mutation_safe(self):
+        with self._detail_http_counter():
+            client = _skip_discovery(GalaxyClient())
+            first = await client._get_collection_detail("netbox", "netbox")
+            # Top-level and nested mutations of the returned payload must
+            # never reach the cache (nested catches a shallow copy on
+            # either the put or the get path).
+            first["download_count"] = 999999
+            first["highest_version"]["version"] = "0.0.0-poison"
+            second = await client._get_collection_detail("netbox", "netbox")
+        assert second["download_count"] == 11999959, (
+            "cache must not observe caller mutations"
+        )
+        assert second["highest_version"]["version"] == "3.23.0", (
+            "nested mutation must not poison the cache"
+        )
+
+    @pytest.mark.asyncio
+    async def test_clear_cache_invalidates(self):
+        with self._detail_http_counter():
+            client = _skip_discovery(GalaxyClient())
+            await client._get_collection_detail("netbox", "netbox")
+            clear_cache()
+            await client._get_collection_detail("netbox", "netbox")
+        assert self.detail_calls == 2, "clear_cache must force a detail refetch"
+
+    @pytest.mark.asyncio
+    async def test_detail_shared_across_different_queries(self):
+        # Two different queries (search-cache misses) that both resolve
+        # to the same collection must hit the detail endpoint only once.
+        with self._detail_http_counter():
+            client = _skip_discovery(GalaxyClient())
+            await client.search_collections("netbox")
+            await client.search_collections("network ipam")
+        assert self.detail_calls == 1
+
+    @pytest.mark.asyncio
+    async def test_different_servers_do_not_share_detail_cache(self):
+        # _cache_identity partitioning: two configs with the same base
+        # URL but different server_name must get separate detail-cache
+        # entries for the same (namespace, name) — a key collision would
+        # leak one server's detail payload into another's results.
+        with self._detail_http_counter():
+            client_a = _skip_discovery(GalaxyClient(server_name="prod"))
+            client_b = _skip_discovery(GalaxyClient(server_name="staging"))
+            await client_a._get_collection_detail("netbox", "netbox")
+            await client_b._get_collection_detail("netbox", "netbox")
+            assert self.detail_calls == 2, (
+                "same collection on different server identities must "
+                "not share the detail cache"
+            )
+            # Same identity again → still a cache hit.
+            await client_a._get_collection_detail("netbox", "netbox")
+            assert self.detail_calls == 2
+
+    @pytest.mark.asyncio
+    async def test_different_base_urls_do_not_share_detail_cache(self):
+        # Different normalized base URLs must not share detail-cache
+        # entries for the same (namespace, name).
+        with self._detail_http_counter():
+            client_a = _skip_discovery(
+                GalaxyClient(base_url="https://hub.one.com/api"),
+                base="https://hub.one.com/api",
+            )
+            client_b = _skip_discovery(
+                GalaxyClient(base_url="https://hub.two.com/api"),
+                base="https://hub.two.com/api",
+            )
+            await client_a._get_collection_detail("netbox", "netbox")
+            await client_b._get_collection_detail("netbox", "netbox")
+            assert self.detail_calls == 2, (
+                "same collection on different base URLs must not share "
+                "the detail cache"
+            )
 
 
 SAMPLE_DOCS_BLOB = {

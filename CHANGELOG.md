@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `search_modules`/`search_plugins` tokenize multi-word queries: every word must match somewhere in the name or description (AND), with deterministic ranking (stronger name matches first); single-word behavior is unchanged (#273)
 - `search_collections` results are cached per server/query/tags in a bounded in-memory cache with a 15-minute TTL — warm repeat calls drop from ~5–20s to milliseconds; auth failures and transient outages are never cached as empty results, legitimate empty results are, and `clear_cache(scope="galaxy")` invalidates (#277)
+- `search_docs` multi-word queries that match nothing exactly fall back to ranked partial matches (scored 2× per token in the title, 1× in summary/topics; deterministic tie-breaks) instead of returning empty; single-word queries and exact AND hits behave exactly as before (#291)
+- Galaxy per-collection detail responses (`_get_collection_detail`) are cached per server/namespace/name with the search-cache TTL — different queries resolving to the same collection pay the detail-endpoint cost only once; failures are never cached and `clear_cache(scope="galaxy")` invalidates (#292)
 
 ## [0.12.0] - 2026-12-01
 

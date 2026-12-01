@@ -2979,7 +2979,7 @@ class TestClearCache:
         assert result == {
             "cleared": [
                 "galaxy_versions", "galaxy_blobs", "galaxy_search",
-                "galaxy_v1", "doc_manifests", "doc_pages",
+                "galaxy_details", "galaxy_v1", "doc_manifests", "doc_pages",
             ],
         }
         mock_galaxy.assert_called_once()
@@ -2995,7 +2995,12 @@ class TestClearCache:
              patch("ansible_know.docs.clear_cache") as mock_docs:
             result = await clear_cache(scope="galaxy")
 
-        assert result == {"cleared": ["galaxy_versions", "galaxy_blobs", "galaxy_search", "galaxy_v1"]}
+        assert result == {
+            "cleared": [
+                "galaxy_versions", "galaxy_blobs", "galaxy_search",
+                "galaxy_details", "galaxy_v1",
+            ],
+        }
         mock_galaxy.assert_called_once()
         mock_galaxy_v1.assert_called_once()
         mock_docs.assert_not_called()

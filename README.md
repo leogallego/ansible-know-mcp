@@ -238,7 +238,7 @@ claude mcp add ansible-know --transport http https://know.ansible.ar/mcp
 
 | Tool | Description |
 |------|-------------|
-| `search_collections(query, tags?)` | Search Ansible Galaxy for collections by keyword, ranked by download count. Results are cached per server/query/tags for 15 minutes (memory-only); `clear_cache(scope="galaxy")` invalidates |
+| `search_collections(query, tags?)` | Search Ansible Galaxy for collections by keyword, ranked by download count. Results are cached per server/query/tags for 15 minutes (memory-only); per-collection detail lookups are cached too, so repeat queries pay the enrichment cost once; `clear_cache(scope="galaxy")` invalidates |
 | `search_modules(keyword, namespace?)` | Find modules by keyword in name or description (up to 50 matches). Multi-word queries match entries containing every word |
 | `search_plugins(keyword, namespace?, plugin_type?)` | Find plugins by keyword (lookup, filter, inventory, callback, etc.). Multi-word queries match entries containing every word |
 | `get_module_doc(module_name)` | Full structured docs: params, examples, API detection. Falls back to Galaxy if not installed locally |
@@ -248,7 +248,7 @@ claude mcp add ansible-know --transport http https://know.ansible.ar/mcp
 | `get_standalone_role_doc(role_name)` | Structured docs for a 2-part `namespace.role` from Galaxy README HTML |
 | `get_collection_docs(collection_namespace, version?)` | Get all module docs for a collection from Galaxy in a single call |
 | `get_collection_manifest(collection_namespace)` | Fresh collection overview; does not read/write project MANIFEST.json caches |
-| `search_docs(query, source?, topic?, audience?, core_only?)` | Search documentation manifests for conceptual guides (up to 20 matches). Use `source="cop-good-practices"` for CoP good practices / "best practices" questions. |
+| `search_docs(query, source?, topic?, audience?, core_only?)` | Search documentation manifests for conceptual guides (up to 20 matches). Multi-word queries fall back to ranked partial matches when nothing matches every word. Use `source="cop-good-practices"` for CoP good practices / "best practices" questions. |
 | `fetch_doc(url, max_tokens?)` | Fetch a docs.ansible.com, docs.redhat.com, or CoP raw GitHub README.adoc URL (from search_docs) as clean Markdown |
 
 `search_docs` `source=` routing:
