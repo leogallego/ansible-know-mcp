@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-01
+
 ### Changed
 
 - `search_modules`/`search_plugins` tokenize multi-word queries: every word must match somewhere in the name or description (AND), with deterministic ranking (stronger name matches first); single-word behavior is unchanged (#273)
