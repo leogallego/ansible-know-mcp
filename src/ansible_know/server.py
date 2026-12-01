@@ -1999,7 +1999,8 @@ _VALID_CACHE_SCOPES = {"galaxy", "docs"}
 async def clear_cache(
     scope: Annotated[
         str | None,
-        "Cache scope to clear: 'galaxy' (version + docs-blob + standalone-role v1 + collection-search results), "
+        "Cache scope to clear: 'galaxy' (version + docs-blob + standalone-role v1 + "
+        "collection-search results + collection details), "
         "'docs' (doc manifests), "
         "or omit to clear all caches.",
     ] = None,
@@ -2007,7 +2008,8 @@ async def clear_cache(
     """Clear server caches.
 
     Clears Galaxy version/docs-blob caches, standalone-role v1 caches,
-    doc manifest/page caches, or both.
+    collection-search and collection-detail caches, doc manifest/page
+    caches, or both.
     Useful when cached data becomes stale during long-running sessions.
     """
     logger.info("clear_cache scope=%r", scope)
@@ -2020,7 +2022,10 @@ async def clear_cache(
         if scope in (None, "galaxy"):
             from ansible_know import galaxy
             galaxy.clear_cache()
-            cleared.extend(["galaxy_versions", "galaxy_blobs", "galaxy_search"])
+            cleared.extend([
+                "galaxy_versions", "galaxy_blobs", "galaxy_search",
+                "galaxy_details",
+            ])
             from ansible_know import galaxy_v1
             galaxy_v1.clear_cache()
             cleared.append("galaxy_v1")

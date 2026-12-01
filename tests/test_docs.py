@@ -372,7 +372,108 @@ class TestSearchDocsRelaxedFallback:
         assert relaxed_logs, "relaxed activation must log at INFO"
 
     @pytest.mark.asyncio
-    async def test_relaxed_truncated_to_limit(self, tmp_path):
+    async def test_relaxed_title_match_outranks_summary_match(self, tmp_path):
+        # Pins the title weight: a token in the title (2) must outrank
+        # the same token in only the summary (1). With equal weights both
+        # score 1 and the alphabetical tie-break would reverse this order.
+        manifest = {
+            "version": "2.0",
+            "generated": "2026-01-01T00:00:00Z",
+            "base_url": "https://weight.example.com",
+            "files": [
+                {
+                    "path": "z.html",
+                    "topic": "guide",
+                    "title": "Other page",
+                    "summary": "widget things explained",
+                    "audience": "author",
+                    "core": True,
+                    "lines": 5,
+                },
+                {
+                    "path": "a.html",
+                    "topic": "guide",
+                    "title": "Widget guide",
+                    "summary": "nothing relevant here",
+                    "audience": "author",
+                    "core": True,
+                    "lines": 5,
+                },
+            ],
+        }
+        sources = {"f": {
+            "file": _write_manifest(tmp_path, "weight.json", manifest),
+            "description": "Weight",
+        }}
+        with patch("ansible_know.docs.get_doc_sources", return_value=sources), \
+             patch(
+                 "ansible_know.docs._search_rtd_api",
+                 new_callable=AsyncMock, return_value=[],
+             ):
+            results = await search_docs("widget naming")
+        assert [r["title"] for r in results] == ["Widget guide", "Other page"]
+
+    @pytest.mark.asyncio
+    async def test_relaxed_url_tiebreak_deterministic(self, tmp_path):
+        # Equal score and equal title → the URL decides. The manifest
+        # lists the b-URL entry first so insertion order would produce
+        # the opposite (wrong) order if the URL tie-break were removed.
+        manifest = {
+            "version": "2.0",
+            "generated": "2026-01-01T00:00:00Z",
+            "base_url": "https://tie.example.com",
+            "files": [
+                {
+                    "path": "b.html",
+                    "topic": "guide",
+                    "title": "Same title",
+                    "summary": "widget one",
+                    "audience": "author",
+                    "core": True,
+                    "lines": 5,
+                },
+                {
+                    "path": "a.html",
+                    "topic": "guide",
+                    "title": "Same title",
+                    "summary": "widget two",
+                    "audience": "author",
+                    "core": True,
+                    "lines": 5,
+                },
+            ],
+        }
+        sources = {"f": {
+            "file": _write_manifest(tmp_path, "tie.json", manifest),
+            "description": "Tie",
+        }}
+        with patch("ansible_know.docs.get_doc_sources", return_value=sources), \
+             patch(
+                 "ansible_know.docs._search_rtd_api",
+                 new_callable=AsyncMock, return_value=[],
+             ):
+            results = await search_docs("widget naming")
+        assert [r["url"] for r in results] == [
+            "https://tie.example.com/a.html",
+            "https://tie.example.com/b.html",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_relaxed_payload_keys_exact(self, file_sources):
+        # The relaxed pass must not extend or drop payload keys —
+        # SearchDocsEntry has a fixed shape.
+        with patch(
+            "ansible_know.docs._search_rtd_api",
+            new_callable=AsyncMock, return_value=[],
+        ):
+            results = await search_docs("galaxy precedence")
+        assert results
+        expected = {"title", "summary", "topic", "audience", "lines", "source", "url"}
+        for entry in results:
+            assert set(entry.keys()) == expected
+
+    @pytest.mark.asyncio
+    async def test_relaxed_truncated_to_limit(self, tmp_path, caplog):
         files = [
             {
                 "path": f"p{i}.html",
@@ -399,9 +500,16 @@ class TestSearchDocsRelaxedFallback:
              patch(
                  "ansible_know.docs._search_rtd_api",
                  new_callable=AsyncMock, return_value=[],
-             ):
+             ), caplog.at_level(logging.INFO, logger="ansible_know"):
             results = await search_docs("widget gadget naming")
         assert len(results) == SEARCH_DOCS_LIMIT
+        # The activation log must report the truncated returned count and
+        # the true found count, at INFO level.
+        logs = [r for r in caplog.records if "partial matches" in r.getMessage()]
+        assert len(logs) == 1
+        assert logs[0].levelno == logging.INFO
+        assert "returning 20 ranked partial matches" in logs[0].getMessage()
+        assert "(of 25 found)" in logs[0].getMessage()
 
 
 class TestManifestSizeLimit:
