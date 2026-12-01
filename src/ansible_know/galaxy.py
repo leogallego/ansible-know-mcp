@@ -598,6 +598,11 @@ class GalaxyClient:
         # Cache only successful responses: GalaxyError from the search or
         # enrichment calls above has already propagated, so auth failures
         # and transient outages are never stored as (empty) results (#277).
+        # Known staleness mode: a per-candidate enrichment failure is
+        # swallowed (download_count falls back to 0) and the result is
+        # still cached — a transient detail-endpoint error can freeze
+        # download_count=0 until the TTL expires. Acceptable for a
+        # discovery cache; clear_cache(scope="galaxy") forces a refetch.
         _search_cache.put(cache_key, copy.deepcopy(result))
         return result
 

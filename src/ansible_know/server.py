@@ -552,7 +552,10 @@ async def search_modules(
 
 @_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def search_plugins(
-    keyword: Annotated[str, "Search term to match against plugin names and descriptions"],
+    keyword: Annotated[
+        str,
+        "Search term (multi-word queries match entries containing every word, e.g. 'netbox lookup')",
+    ],
     plugin_type: Annotated[
         str | None,
         "Plugin type filter (e.g. 'lookup', 'filter'). If omitted, searches all types.",
@@ -564,6 +567,9 @@ async def search_plugins(
     ctx: Context | None = None,
 ) -> dict[str, str] | ErrorResponse:
     """Find Ansible plugins by keyword. Returns up to 50 matches as {fqcn: short_description}.
+
+    Multi-word queries use AND semantics (every word must match somewhere
+    in the name or description), same as search_modules.
 
     Plugin types: lookup, filter, test, connection, become, strategy,
     callback, inventory, cache, cliconf, httpapi, netconf, shell, vars.
@@ -1983,7 +1989,7 @@ _VALID_CACHE_SCOPES = {"galaxy", "docs"}
 async def clear_cache(
     scope: Annotated[
         str | None,
-        "Cache scope to clear: 'galaxy' (version + docs-blob + standalone-role v1), "
+        "Cache scope to clear: 'galaxy' (version + docs-blob + standalone-role v1 + collection-search results), "
         "'docs' (doc manifests), "
         "or omit to clear all caches.",
     ] = None,
@@ -2004,7 +2010,7 @@ async def clear_cache(
         if scope in (None, "galaxy"):
             from ansible_know import galaxy
             galaxy.clear_cache()
-            cleared.extend(["galaxy_versions", "galaxy_blobs"])
+            cleared.extend(["galaxy_versions", "galaxy_blobs", "galaxy_search"])
             from ansible_know import galaxy_v1
             galaxy_v1.clear_cache()
             cleared.append("galaxy_v1")

@@ -354,10 +354,12 @@ def _filter_by_keyword(
       Results are ranked deterministically — entries with more tokens
       in the name first (name hits count double), then description
       hits, ties broken by name ascending.
-    - A blank keyword matches everything (legacy behavior: internal
-      callers such as ``generate_collection_skills`` enumerate a
-      collection's full module list this way; the MCP tool boundary
-      rejects blank keywords before reaching this helper).
+    - A blank keyword matches everything: internal callers such as
+      ``generate_collection_skills`` enumerate a collection's full
+      module list by passing ``""`` (the MCP tool boundary rejects
+      blank and whitespace-only keywords before reaching this
+      helper). Note only ``""`` is a true enumerate-all; a
+      whitespace-only string tokenizes the same way.
 
     Returns a new dict; the input is not mutated.
     """
@@ -770,6 +772,9 @@ def search_plugins(
     collections_path: str | None = None,
 ) -> dict[str, str]:
     """Search plugins by keyword in name or description.
+
+    Multi-word queries match entries containing every token, ranked
+    deterministically — same semantics as search_modules (#273).
 
     When plugin_type is None, searches across all plugin types
     sequentially (14 ansible-doc calls). The MCP server tool bypasses
