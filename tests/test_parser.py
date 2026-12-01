@@ -166,6 +166,97 @@ class TestSearchModules:
         assert "community.general.redis" in result
 
 
+RANKING_MODULE_LIST = {
+    "other.mod.desc_only": "VLAN commands for cisco platforms",
+    "cisco.ios.ios_ospf": "Manage VLAN resource module",
+    "cisco.ios.ios_vlans": "Manage VLANs",
+    "unrelated.mod.thing": "Totally different",
+}
+
+
+class TestMultiwordKeywordSearch:
+    """#273: tokenized multi-word matching for modules and plugins."""
+
+    def _patch_list(self, items):
+        return patch(
+            "ansible_know.parser._run_ansible_doc",
+            return_value=json.dumps(items),
+        )
+
+    def test_multiword_and_match_across_name_and_desc(self, sample_module_list_json):
+        # Both tokens must match somewhere in name+description ("cisco" via
+        # the name, "manager" via the description).
+        with patch(
+            "ansible_know.parser._run_ansible_doc",
+            return_value=sample_module_list_json,
+        ):
+            result = search_modules("package manager")
+        assert "ansible.builtin.package" in result
+        assert "ansible.builtin.yum" in result
+        assert "community.general.redis" not in result
+
+    def test_multiword_missing_token_returns_empty(self):
+        with self._patch_list(RANKING_MODULE_LIST):
+            result = search_modules("cisco redis")
+        assert result == {}
+
+    def test_multiword_finds_token_split_across_name_and_desc(self):
+        with self._patch_list(RANKING_MODULE_LIST):
+            result = search_modules("cisco vlan")
+        assert "cisco.ios.ios_vlans" in result
+        assert "cisco.ios.ios_ospf" in result
+        assert "other.mod.desc_only" in result
+        assert "unrelated.mod.thing" not in result
+
+    def test_multiword_ranking_is_deterministic(self):
+        with self._patch_list(RANKING_MODULE_LIST):
+            first = search_modules("cisco vlan")
+            second = search_modules("cisco vlan")
+        assert list(first) == list(second), "same input must yield same order"
+        # Entries with more tokens in the name rank first; ties break by name.
+        assert list(first) == [
+            "cisco.ios.ios_vlans",   # both tokens in the name
+            "cisco.ios.ios_ospf",    # "cisco" in name, "vlan" in desc
+            "other.mod.desc_only",   # both tokens in the description only
+        ]
+
+    def test_single_word_behavior_unchanged(self, sample_module_list_json):
+        with patch(
+            "ansible_know.parser._run_ansible_doc",
+            return_value=sample_module_list_json,
+        ) as mock:
+            result = search_modules("redis")
+        mock.assert_called_once()
+        assert result == {"community.general.redis":
+                          "Various redis commands, replica and flush"}
+
+    def test_blank_keyword_enumerates_everything(self):
+        # Legacy behavior: parser-level blank keyword returns all entries
+        # (generate_collection_skills enumerates collections this way);
+        # the MCP tool boundary rejects blank keywords before this point.
+        with self._patch_list(RANKING_MODULE_LIST):
+            result = search_modules("")
+            assert result == RANKING_MODULE_LIST
+            assert search_modules("   ") == RANKING_MODULE_LIST
+
+    def test_multiword_plugins_parity(self):
+        plugins = {
+            "netbox.netbox.nb_lookup": "Queries and returns elements from NetBox",
+            "ansible.builtin.env": "Read the value of environment variables",
+            "connection.netbox.netbox": "NetBox connection plugin",
+        }
+        with patch(
+            "ansible_know.parser.list_plugins",
+            return_value=plugins,
+        ):
+            result = search_plugins("netbox lookup")
+        # AND semantics, same as modules: both tokens must hit somewhere.
+        assert "netbox.netbox.nb_lookup" in result
+        assert "connection.netbox.netbox" not in result
+        assert "ansible.builtin.env" not in result
+
+
+
 class TestExtractParams:
     def test_extracts_all_params(self, sample_module_doc):
         params = extract_params(sample_module_doc)

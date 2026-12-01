@@ -7,7 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Nothing yet.
+### Changed
+
+- `search_modules`/`search_plugins` tokenize multi-word queries: every word must match somewhere in the name or description (AND), with deterministic ranking (stronger name matches first); single-word behavior is unchanged (#273)
+- `search_collections` results are cached per server/query/tags in a bounded in-memory cache with a 15-minute TTL — warm repeat calls drop from ~5–20s to milliseconds; auth failures and transient outages are never cached as empty results, legitimate empty results are, and `clear_cache(scope="galaxy")` invalidates (#277)
 
 ## [0.12.0] - 2026-12-01
 

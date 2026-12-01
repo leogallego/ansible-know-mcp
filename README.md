@@ -238,9 +238,9 @@ claude mcp add ansible-know --transport http https://know.ansible.ar/mcp
 
 | Tool | Description |
 |------|-------------|
-| `search_collections(query, tags?)` | Search Ansible Galaxy for collections by keyword, ranked by download count |
-| `search_modules(keyword, namespace?)` | Find modules by keyword in name or description (up to 50 matches) |
-| `search_plugins(keyword, namespace?, plugin_type?)` | Find plugins by keyword (lookup, filter, inventory, callback, etc.) |
+| `search_collections(query, tags?)` | Search Ansible Galaxy for collections by keyword, ranked by download count. Results are cached per server/query/tags for 15 minutes (memory-only); `clear_cache(scope="galaxy")` invalidates |
+| `search_modules(keyword, namespace?)` | Find modules by keyword in name or description (up to 50 matches). Multi-word queries match entries containing every word |
+| `search_plugins(keyword, namespace?, plugin_type?)` | Find plugins by keyword (lookup, filter, inventory, callback, etc.). Multi-word queries match entries containing every word |
 | `get_module_doc(module_name)` | Full structured docs: params, examples, API detection. Falls back to Galaxy if not installed locally |
 | `get_plugin_doc(plugin_name, plugin_type)` | Full structured plugin documentation with Galaxy fallback |
 | `get_role_doc(role_name)` | Role documentation with three-tier resolution: local ansible-doc, Galaxy README, or graceful degradation |
