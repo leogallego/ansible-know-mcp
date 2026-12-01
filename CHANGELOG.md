@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Tool failures now set the MCP `isError: true` flag on the wire. Handlers still return the documented `{"error": str}` dicts (structured payload and text mirror unchanged), so clients parsing error dicts keep working while clients branching on `isError` can now programmatically distinguish failure from success (#276)
+- Handler catch-alls now classify failures: expected domain/network/OS errors log at WARNING; unexpected exceptions log at ERROR with a full traceback so programming defects stay visible in logs and CI, while clients still receive the same sanitized error shape (#195)
+- `clear_cache` follows the same never-raise boundary as every other tool: cache-clear failures return the documented `{"error": str}` dict instead of propagating to the Transport layer (#288)
+- `ensure_collection` errors lead with the actionable ansible-galaxy cause: unrelated `[WARNING]` noise (e.g. the generic pip-package path warning) is demoted to the server log, and path redaction is preserved, including for local calls (#278)
+- Compatibility: with `raise_on_error` at its default, the fastmcp/mcp SDK clients now raise `ToolError` on tool failures and `result.data` is `None` for error results; pass `raise_on_error=False` to inspect the structured error payload (`result.structured_content`). Raw MCP clients and HTTP consumers are unaffected (#276)
+
 ### Security
 
 - Guard `galaxy://installed` on HTTP and limit local reads to the existing

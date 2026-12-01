@@ -1,12 +1,13 @@
 """Tests for ansible_know.collections."""
 
 import json
+import logging
 import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from ansible_know.collections import CollectionManager
+from ansible_know.collections import CollectionManager, _extract_galaxy_error
 from ansible_know.errors import CollectionInstallError
 
 
@@ -241,3 +242,130 @@ class TestConcurrentInstall:
                 t2.join()
         assert len(call_order) == 2
         assert set(call_order) == {"netbox.netbox", "community.general"}
+
+
+class TestGalaxyErrorExtraction:
+    """Regression tests for #278: actionable, sanitized ansible-galaxy errors."""
+
+    # Exact stderr shape from the #278 repro (ensure_collection of a
+    # namespace that cannot exist).
+    REPRO_STDERR = (
+        "[WARNING]: The specified collections path '/tmp/ansible_know_x8k2' "
+        "appears to be part of the pip Ansible package. Managing these "
+        "directly with ansible-galaxy could break the Ansible package. "
+        "Install collections to a configured collections path, which will "
+        "take precedence over collections found in the PYTHONPATH.\n"
+        "[ERROR]: Failed to resolve the requested dependencies map. Could "
+        "not satisfy the following requirements:\n"
+        "* does.notexist:* (direct request)\n"
+    )
+
+    def test_leads_with_error_lines(self):
+        message = _extract_galaxy_error(self.REPRO_STDERR)
+        assert message.startswith(
+            "Failed to resolve the requested dependencies map."
+        )
+        assert "does.notexist:* (direct request)" in message
+
+    def test_drops_unrelated_warnings(self):
+        message = _extract_galaxy_error(self.REPRO_STDERR)
+        assert "[WARNING]" not in message
+        assert "pip Ansible package" not in message
+
+    def test_no_unresolved_path_placeholder(self):
+        # The confusing literal '<path>' artifact must not appear in the
+        # client-facing message (the WARNING line carrying it is dropped).
+        message = _extract_galaxy_error(self.REPRO_STDERR)
+        assert "<path>" not in message
+
+    def test_redacts_paths_in_error_lines(self):
+        stderr = (
+            "[WARNING]: something unrelated\n"
+            "[ERROR]: Could not find collection under /home/leaks/secret: denied\n"
+        )
+        message = _extract_galaxy_error(stderr)
+        # Path redaction is preserved for the actionable error itself.
+        assert "/home/leaks" not in message
+        assert "<path>" in message
+
+    def test_handles_error_bang_prefix(self):
+        stderr = "ERROR! Failed to resolve collection netbox.netbox\n"
+        message = _extract_galaxy_error(stderr)
+        assert message == "Failed to resolve collection netbox.netbox"
+
+    def test_error_bang_colon_variant_has_no_leading_colon(self):
+        # ansible-galaxy occasionally emits "ERROR!: message"; the client
+        # message must not carry the leftover separator colon.
+        message = _extract_galaxy_error("ERROR!: weird resolution state\n")
+        assert message == "weird resolution state"
+
+    def test_fallback_drops_warnings_when_no_error_lines(self):
+        stderr = (
+            "[WARNING]: only noise\n"
+            "ansible-galaxy: no collection found\n"
+        )
+        message = _extract_galaxy_error(stderr)
+        assert "only noise" not in message
+        assert "no collection found" in message
+
+    def test_fallback_returns_original_when_only_warnings(self):
+        stderr = "[WARNING]: nothing else here\n"
+        message = _extract_galaxy_error(stderr)
+        assert message == stderr.strip()
+
+    def test_empty_stderr_falls_back_to_context(self):
+        # ansible-galaxy may exit non-zero without writing to stderr; the
+        # client-facing message must never be empty (review Finding 1).
+        message = _extract_galaxy_error("")
+        assert message
+        assert "collection install" in message
+
+    @pytest.mark.parametrize("stderr", ["", "\n", "   \n\t\n", "\n\n"])
+    def test_blank_stderr_never_yields_empty_message(self, stderr):
+        message = _extract_galaxy_error(stderr)
+        assert message.strip()
+        assert "failed with no error output" in message
+
+    def test_ensure_collection_error_is_actionable(self, mgr, caplog):
+        """Full #278 repro: ensure_collection raises a single-cause error."""
+        with patch(
+            "ansible_know.collections._find_ansible_galaxy",
+            return_value="/usr/bin/ansible-galaxy",
+        ):
+            with patch(
+                "subprocess.run",
+                return_value=_make_subprocess_result(
+                    stderr=self.REPRO_STDERR, returncode=1,
+                ),
+            ):
+                with caplog.at_level(logging.WARNING, logger="ansible_know"):
+                    with pytest.raises(CollectionInstallError) as exc_info:
+                        mgr.ensure_collection("does.notexist")
+
+        message = str(exc_info.value)
+        assert "Failed to resolve the requested dependencies map." in message
+        assert "does.notexist" in message
+        assert "[WARNING]" not in message
+        assert "<path>" not in message
+
+    def test_full_stderr_still_logged(self, mgr, caplog):
+        """Warnings are demoted to logs, not silently discarded."""
+        with patch(
+            "ansible_know.collections._find_ansible_galaxy",
+            return_value="/usr/bin/ansible-galaxy",
+        ):
+            with patch(
+                "subprocess.run",
+                return_value=_make_subprocess_result(
+                    stderr=self.REPRO_STDERR, returncode=1,
+                ),
+            ):
+                with caplog.at_level(logging.WARNING, logger="ansible_know"):
+                    with pytest.raises(CollectionInstallError):
+                        mgr.ensure_collection("does.notexist")
+
+        warning_records = [
+            r for r in caplog.records if "does.notexist" in r.getMessage()
+        ]
+        assert warning_records, "full stderr must be logged for diagnosis"
+        assert "pip Ansible package" in warning_records[0].getMessage()

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import httpx
@@ -3017,6 +3018,22 @@ class TestClearCache:
         assert "error" in result
         assert "Invalid scope" in result["error"]
 
+    @pytest.mark.asyncio
+    async def test_failure_returns_error_dict_not_raise(self):
+        # The never-raise boundary (#195/#288): a failing cache clear must
+        # return the documented error dict instead of propagating to the
+        # Transport layer.
+        from ansible_know.server import clear_cache
+
+        with patch(
+            "ansible_know.galaxy.clear_cache",
+            side_effect=OSError("cache dir unwritable"),
+        ):
+            result = await clear_cache(scope="galaxy")
+
+        assert "error" in result
+        assert "cache dir unwritable" in result["error"]
+
 
 class TestSearchPlugins:
     @pytest.mark.asyncio
@@ -3258,3 +3275,226 @@ class TestReviewPlaybookCopHint:
 
         result = review_playbook("- hosts: all\n  tasks: []")
         assert "cop-good-practices" in result
+
+
+class TestMcpIsErrorContract:
+    """Wire-level isError regression tests for the MCP error contract (#276, #195).
+
+    Handlers keep returning plain error dicts; the isError flag is applied
+    at tool registration (see ``server._mcp_tool``), so these tests exercise
+    the *registered* tools through the in-memory FastMCP client and inspect
+    the wire-level ``isError`` field.
+    """
+
+    @pytest.mark.asyncio
+    async def test_success_is_not_flagged(self, mock_ansible_doc):
+        mock_ansible_doc.return_value = json.dumps(SAMPLE_MODULE_LIST)
+        from fastmcp import Client
+
+        from ansible_know.server import mcp
+
+        async with Client(mcp) as client:
+            res = await client.call_tool("search_modules", {"keyword": "redis"})
+        assert not res.is_error
+        data = _extract_call_tool_data(res)
+        assert "error" not in data
+        assert "community.general.redis" in data
+
+    @pytest.mark.asyncio
+    async def test_validation_error_is_flagged(self):
+        from fastmcp import Client
+
+        from ansible_know.server import mcp
+
+        async with Client(mcp) as client:
+            res = await client.call_tool(
+                "get_module_doc", {"module_name": "not-an-fqcn"},
+                raise_on_error=False,
+            )
+        assert res.is_error
+        data = _extract_call_tool_data(res)
+        assert "error" in data
+
+    @pytest.mark.asyncio
+    async def test_domain_error_is_flagged(self, mock_ansible_doc):
+        mock_ansible_doc.side_effect = OSError("ansible-doc failed to spawn")
+        from fastmcp import Client
+
+        from ansible_know.server import mcp
+
+        async with Client(mcp) as client:
+            res = await client.call_tool(
+                "search_modules", {"keyword": "redis"}, raise_on_error=False,
+            )
+        assert res.is_error
+        data = _extract_call_tool_data(res)
+        assert "ansible-doc failed to spawn" in data["error"]
+
+    @pytest.mark.asyncio
+    async def test_text_content_mirrors_error_payload(self, mock_ansible_doc):
+        """Clients that ignore isError still get the documented error dict."""
+        mock_ansible_doc.side_effect = OSError("ansible-doc failed to spawn")
+        from fastmcp import Client
+
+        from ansible_know.server import mcp
+
+        async with Client(mcp) as client:
+            res = await client.call_tool(
+                "search_modules", {"keyword": "redis"}, raise_on_error=False,
+            )
+        assert res.is_error
+        assert json.loads(res.content[0].text) == res.structured_content
+
+    @pytest.mark.asyncio
+    async def test_syntactically_valid_unknown_fqcn_reaches_galaxy_fallback(
+        self, mock_ansible_doc,
+    ):
+        """foo.bar.nope is valid input: not rejected, keeps its payload (#276)."""
+        from fastmcp import Client
+
+        from ansible_know.server import mcp
+
+        unavailable = {
+            "module_name": "foo.bar.nope",
+            "content_type": "module",
+            "doc_source": "unavailable",
+            "error": "No versions found for foo.bar on Galaxy.",
+            "params": [],
+        }
+        with patch(
+            "ansible_know.resolution.resolve_module_doc",
+            new_callable=AsyncMock,
+            return_value=unavailable,
+        ):
+            async with Client(mcp) as client:
+                res = await client.call_tool(
+                    "get_module_doc", {"module_name": "foo.bar.nope"},
+                    raise_on_error=False,
+                )
+        assert res.is_error
+        data = _extract_call_tool_data(res)
+        # The structured payload is preserved alongside the error flag.
+        assert data["module_name"] == "foo.bar.nope"
+        assert data["doc_source"] == "unavailable"
+        assert data["params"] == []
+        assert "No versions found" in data["error"]
+
+    @pytest.mark.asyncio
+    async def test_unexpected_exception_flags_error_and_logs_traceback(
+        self, mock_ansible_doc, caplog,
+    ):
+        """Programming defects stay visible in logs; clients get a sanitized dict."""
+        mock_ansible_doc.side_effect = TypeError("boom at /home/leaks/secret")
+        import logging
+
+        from fastmcp import Client
+
+        from ansible_know.server import mcp
+
+        with caplog.at_level(logging.ERROR, logger="ansible_know"):
+            async with Client(mcp) as client:
+                res = await client.call_tool(
+                    "search_modules", {"keyword": "redis"}, raise_on_error=False,
+                )
+        assert res.is_error
+        data = _extract_call_tool_data(res)
+        # Path redaction is preserved even on unexpected exceptions.
+        assert "/home/leaks" not in data["error"]
+        assert "<path>" in data["error"]
+        defect_records = [
+            r for r in caplog.records
+            if "search_modules failed unexpectedly" in r.getMessage()
+        ]
+        assert defect_records, "unexpected exceptions must be logged at ERROR"
+        assert defect_records[0].exc_info is not None, "traceback must be logged"
+
+
+class TestFlagErrorResultsWrapper:
+    """Unit tests for the registration-time isError wrapper."""
+
+    @pytest.mark.asyncio
+    async def test_flags_error_dict_preserving_payload(self):
+        from fastmcp.tools import ToolResult
+
+        from ansible_know.server import _flag_error_results
+
+        payload = {
+            "module_name": "x.y.z",
+            "doc_source": "unavailable",
+            "error": "boom",
+        }
+
+        @_flag_error_results
+        async def handler():
+            return payload
+
+        res = await handler()
+        assert isinstance(res, ToolResult)
+        assert res.is_error
+        assert res.structured_content == payload
+
+    @pytest.mark.asyncio
+    async def test_passes_through_partial_success_dicts(self):
+        from ansible_know.server import _flag_error_results
+
+        partial = {"succeeded": 1, "failed": 1, "total": 2}
+
+        @_flag_error_results
+        async def handler():
+            return partial
+
+        result = await handler()
+        assert result is partial
+
+    @pytest.mark.asyncio
+    async def test_passes_through_success_dicts_and_strings(self):
+        from ansible_know.server import _flag_error_results
+
+        @_flag_error_results
+        async def dict_handler():
+            return {"cleared": ["galaxy"]}
+
+        @_flag_error_results
+        async def str_handler():
+            return "# Skill"
+
+        assert await dict_handler() == {"cleared": ["galaxy"]}
+        assert await str_handler() == "# Skill"
+
+
+class TestToolErrorClassifier:
+    """Unit tests for the shared handler exception classifier (#195)."""
+
+    def test_expected_failure_logs_sanitized_message(self, caplog):
+        from ansible_know.server import _tool_error
+
+        with caplog.at_level(logging.WARNING, logger="ansible_know"):
+            result = _tool_error(
+                OSError("/home/leaks/secret/cache missing"), "probe_tool",
+            )
+
+        # Client payload is sanitized and hinted.
+        assert "/home/leaks" not in result["error"]
+        assert "<path>" in result["error"]
+        # The WARNING log line is sanitized too: local stdio clients can
+        # see the server log, so unsanitized paths must not leak there.
+        warning_lines = [
+            r for r in caplog.records
+            if r.levelno == logging.WARNING and "probe_tool" in r.getMessage()
+        ]
+        assert warning_lines, "expected a WARNING log record"
+        assert "/home/leaks" not in warning_lines[0].getMessage()
+
+    def test_unexpected_failure_returns_sanitized_dict(self, caplog):
+        from ansible_know.errors import maybe_add_hint
+        from ansible_know.server import _tool_error
+        from ansible_know.validation import sanitize_error
+
+        with caplog.at_level(logging.ERROR, logger="ansible_know"):
+            result = _tool_error(RuntimeError("defect"), "probe_tool")
+
+        assert result == {"error": maybe_add_hint(sanitize_error("defect"), None)}
+        assert any(
+            r.levelno == logging.ERROR and "defect" in r.getMessage()
+            for r in caplog.records
+        )

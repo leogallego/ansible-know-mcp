@@ -28,6 +28,53 @@ logger = logging.getLogger("ansible_know")
 _VERSION_PARSE_RE = re.compile(r"(\S+\.\S+):(\d+\.\d+\.\d+\S*)")
 
 
+def _extract_galaxy_error(stderr: str, context: str = "collection install") -> str:
+    """Extract the actionable error message from ansible-galaxy stderr.
+
+    The client-facing message leads with the ``[ERROR]`` / ``ERROR!`` lines
+    and their continuation lines (the actual failure cause); unrelated
+    ``[WARNING]`` noise (e.g. the generic pip-package path warning emitted
+    when installing with ``-p <tmpdir>``) is excluded here and demoted to
+    the server log by the caller. Paths are redacted via ``sanitize_error``
+    here so the result is safe to surface to clients, including for local
+    calls.
+
+    Falls back to the non-warning lines, then to the full sanitized stderr,
+    and finally to a generic non-empty message carrying ``context`` — no
+    failure ever produces an empty client-facing message (e.g. when
+    ansible-galaxy exits non-zero without writing to stderr).
+    """
+    lines = stderr.splitlines()
+    kept: list[str] = []
+    capturing = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[WARNING]"):
+            capturing = False
+            continue
+        if stripped.startswith("[ERROR]") or stripped.startswith("ERROR!"):
+            capturing = True
+            if stripped.startswith("[ERROR]"):
+                stripped = stripped[len("[ERROR]"):].lstrip(":").strip() or stripped
+            else:
+                stripped = stripped[len("ERROR!"):].lstrip(":").strip() or stripped
+            kept.append(stripped)
+            continue
+        if capturing:
+            if not stripped:
+                capturing = False  # blank line ends the error block
+            else:
+                kept.append(stripped)
+    if not kept:
+        kept = [
+            line for line in lines if not line.strip().startswith("[WARNING]")
+        ]
+    message = sanitize_error("\n".join(kept).strip() or stderr.strip())
+    return message or (
+        f"ansible-galaxy {context} failed with no error output."
+    )
+
+
 def _find_ansible_galaxy() -> str:
     env_bin = Path(sys.executable).parent / "ansible-galaxy"
     if env_bin.exists():
@@ -140,8 +187,21 @@ class CollectionManager:
                     ) from exc
 
                 if result.returncode != 0:
+                    # Demote ansible-galaxy WARNING noise to the log and lead
+                    # the client-facing message with the actionable cause
+                    # (#278). The full sanitized stderr is always logged; path
+                    # redaction is preserved, including for local calls.
+                    logger.warning(
+                        "ansible-galaxy install failed for %s:\n%s",
+                        collection_fqcn,
+                        sanitize_error(result.stderr.strip()),
+                    )
                     raise CollectionInstallError(
-                        sanitize_error(result.stderr.strip())
+                        _extract_galaxy_error(
+                            result.stderr,
+                            context=f"install of {collection_fqcn} "
+                            f"(exit code {result.returncode})",
+                        )
                     )
 
             installed_version = _parse_version(result.stdout, collection_fqcn, tmpdir)
