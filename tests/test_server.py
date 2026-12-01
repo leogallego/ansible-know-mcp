@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import httpx
@@ -3443,3 +3444,41 @@ class TestFlagErrorResultsWrapper:
 
         assert await dict_handler() == {"cleared": ["galaxy"]}
         assert await str_handler() == "# Skill"
+
+
+class TestToolErrorClassifier:
+    """Unit tests for the shared handler exception classifier (#195)."""
+
+    def test_expected_failure_logs_sanitized_message(self, caplog):
+        from ansible_know.server import _tool_error
+
+        with caplog.at_level(logging.WARNING, logger="ansible_know"):
+            result = _tool_error(
+                OSError("/home/leaks/secret/cache missing"), "probe_tool",
+            )
+
+        # Client payload is sanitized and hinted.
+        assert "/home/leaks" not in result["error"]
+        assert "<path>" in result["error"]
+        # The WARNING log line is sanitized too: local stdio clients can
+        # see the server log, so unsanitized paths must not leak there.
+        warning_lines = [
+            r for r in caplog.records
+            if r.levelno == logging.WARNING and "probe_tool" in r.getMessage()
+        ]
+        assert warning_lines, "expected a WARNING log record"
+        assert "/home/leaks" not in warning_lines[0].getMessage()
+
+    def test_unexpected_failure_returns_sanitized_dict(self, caplog):
+        from ansible_know.errors import maybe_add_hint
+        from ansible_know.server import _tool_error
+        from ansible_know.validation import sanitize_error
+
+        with caplog.at_level(logging.ERROR, logger="ansible_know"):
+            result = _tool_error(RuntimeError("defect"), "probe_tool")
+
+        assert result == {"error": maybe_add_hint(sanitize_error("defect"), None)}
+        assert any(
+            r.levelno == logging.ERROR and "defect" in r.getMessage()
+            for r in caplog.records
+        )

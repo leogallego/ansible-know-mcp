@@ -106,17 +106,19 @@ def _tool_error(
     """Classify one tool failure into the shared error-dict payload (#195).
 
     Expected failures — the ``errors.py`` hierarchy, OS/filesystem errors,
-    and HTTP transport errors — log at WARNING with their message.
-    Anything else is a programming defect: it is logged at ERROR with the
-    full traceback via ``logger.exception`` so tests and CI surface it,
-    while the client still receives the same sanitized error-dict shape.
+    and HTTP transport errors — log at WARNING with their (sanitized)
+    message, so local stdio clients watching the server log do not see
+    unsanitized paths. Anything else is a programming defect: it is logged
+    at ERROR with the full traceback via ``logger.exception`` so tests and
+    CI surface it, while the client still receives the same sanitized
+    error-dict shape.
 
     The returned dict is flagged ``isError: true`` at the transport
     boundary by ``_flag_error_results``.
     """
     message = maybe_add_hint(sanitize_error(str(exc)), hint_namespace)
     if isinstance(exc, _EXPECTED_TOOL_ERRORS):
-        logger.warning("%s failed: %s", tool, exc)
+        logger.warning("%s failed: %s", tool, sanitize_error(str(exc)))
     else:
         logger.exception("%s failed unexpectedly: %s", tool, exc)
     return {"error": message}

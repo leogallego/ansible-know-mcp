@@ -293,6 +293,12 @@ class TestGalaxyErrorExtraction:
         message = _extract_galaxy_error(stderr)
         assert message == "Failed to resolve collection netbox.netbox"
 
+    def test_error_bang_colon_variant_has_no_leading_colon(self):
+        # ansible-galaxy occasionally emits "ERROR!: message"; the client
+        # message must not carry the leftover separator colon.
+        message = _extract_galaxy_error("ERROR!: weird resolution state\n")
+        assert message == "weird resolution state"
+
     def test_fallback_drops_warnings_when_no_error_lines(self):
         stderr = (
             "[WARNING]: only noise\n"

@@ -57,7 +57,7 @@ def _extract_galaxy_error(stderr: str, context: str = "collection install") -> s
             if stripped.startswith("[ERROR]"):
                 stripped = stripped[len("[ERROR]"):].lstrip(":").strip() or stripped
             else:
-                stripped = stripped[len("ERROR!"):].strip() or stripped
+                stripped = stripped[len("ERROR!"):].lstrip(":").strip() or stripped
             kept.append(stripped)
             continue
         if capturing:
