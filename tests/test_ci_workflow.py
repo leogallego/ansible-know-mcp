@@ -1,8 +1,9 @@
 """Regression coverage for truthful CI selection, reporting, and E2E assertions."""
 
 import re
+import subprocess
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import yaml
@@ -108,6 +109,117 @@ async def test_http_blocker_teardown_catches_swallowed_attempt(tmp_path, monkeyp
             await transport.get("https://example.com")
     with pytest.raises(AssertionError, match="not have been awaited"):
         await fixture.aclose()
+
+
+@pytest.mark.parametrize(("arguments", "kwargs"), [
+    ((["ansible-galaxy", "collection", "install", "ansible.utils"],), {}),
+    ((["curl", "https://example.com"],), {}),
+    ((["/untrusted/ansible-doc", "--version"],), {}),
+    (("ansible-doc --version",), {}),
+    (([],), {}),
+    ((), {"args": ["ansible-galaxy", "--version"]}),
+])
+async def test_process_guard_records_swallowed_attempt_without_spawning(
+    tmp_path, monkeypatch, arguments, kwargs,
+):
+    from tests.integration.test_mcp_e2e import client
+
+    delegate = MagicMock(return_value=subprocess.CompletedProcess([], 0))
+    monkeypatch.setattr(subprocess, "run", delegate)
+    request = MagicMock()
+    request.node.get_closest_marker.return_value = None
+    fixture = client.__wrapped__(tmp_path, monkeypatch, request)
+    await anext(fixture)
+    try:
+        subprocess.run(*arguments, **kwargs)
+    except AssertionError:
+        pass  # Simulate an application handler swallowing the guard failure.
+    with pytest.raises(AssertionError, match="Unexpected subprocess"):
+        await fixture.aclose()
+    delegate.assert_not_called()
+
+
+@pytest.mark.parametrize("kwargs", [{"shell": True}, {"executable": "/different/program"}])
+async def test_process_guard_rejects_execution_overrides(tmp_path, monkeypatch, kwargs):
+    from tests.integration import test_mcp_e2e
+
+    trusted = (tmp_path / "trusted" / "ansible-doc").resolve()
+    monkeypatch.setattr(test_mcp_e2e, "_ansible_doc_path", lambda: trusted)
+    delegate = MagicMock()
+    monkeypatch.setattr(subprocess, "run", delegate)
+    request = MagicMock()
+    request.node.get_closest_marker.return_value = None
+    fixture = test_mcp_e2e.client.__wrapped__(tmp_path, monkeypatch, request)
+    await anext(fixture)
+    with pytest.raises(AssertionError, match="Unexpected subprocess"):
+        subprocess.run([str(trusted), "--version"], **kwargs)
+    with pytest.raises(AssertionError, match="Unexpected subprocess"):
+        await fixture.aclose()
+    delegate.assert_not_called()
+
+
+@pytest.mark.parametrize("trusted_available", [False, True])
+async def test_process_guard_requires_known_executable(tmp_path, monkeypatch, trusted_available):
+    from tests.integration import test_mcp_e2e
+
+    executable = (tmp_path / "trusted" / "ansible-doc").resolve()
+    monkeypatch.setattr(test_mcp_e2e, "_ansible_doc_path", lambda: executable if trusted_available else None)
+    completed = subprocess.CompletedProcess([str(executable)], 0)
+    delegate = MagicMock(return_value=completed)
+    monkeypatch.setattr(subprocess, "run", delegate)
+    request = MagicMock()
+    request.node.get_closest_marker.return_value = None
+    fixture = test_mcp_e2e.client.__wrapped__(tmp_path, monkeypatch, request)
+    await anext(fixture)
+    if trusted_available:
+        assert subprocess.run([executable, "--version"]) is completed
+        await fixture.aclose()
+        delegate.assert_called_once_with([executable, "--version"])
+    else:
+        with pytest.raises(AssertionError, match="Unexpected subprocess"):
+            subprocess.run([executable, "--version"])
+        with pytest.raises(AssertionError, match="Unexpected subprocess"):
+            await fixture.aclose()
+        delegate.assert_not_called()
+
+
+async def test_teardown_reports_http_and_process_attempts_together(tmp_path, monkeypatch):
+    import httpx
+
+    from tests.integration.test_mcp_e2e import client
+
+    delegate = MagicMock()
+    monkeypatch.setattr(subprocess, "run", delegate)
+    request = MagicMock()
+    request.node.get_closest_marker.return_value = None
+    fixture = client.__wrapped__(tmp_path, monkeypatch, request)
+    await anext(fixture)
+    async with httpx.AsyncClient() as transport:
+        with pytest.raises(AssertionError):
+            await transport.get("https://example.com")
+    with pytest.raises(AssertionError):
+        subprocess.run(["ansible-galaxy", "--version"])
+    with pytest.raises(AssertionError) as error:
+        await fixture.aclose()
+    assert "HTTP" in str(error.value)
+    assert "Unexpected subprocess" in str(error.value)
+    delegate.assert_not_called()
+
+
+async def test_network_fixture_keeps_real_subprocess_path(tmp_path, monkeypatch):
+    from tests.integration.test_mcp_e2e import client
+
+    completed = subprocess.CompletedProcess([], 0)
+    delegate = MagicMock(return_value=completed)
+    monkeypatch.setattr(subprocess, "run", delegate)
+    request = MagicMock()
+    request.node.get_closest_marker.return_value = object()
+    fixture = client.__wrapped__(tmp_path, monkeypatch, request)
+    await anext(fixture)
+    assert subprocess.run is delegate
+    assert subprocess.run(["ansible-galaxy", "--version"]) is completed
+    await fixture.aclose()
+    delegate.assert_called_once()
 
 
 @pytest.mark.parametrize(("class_name", "method"), [

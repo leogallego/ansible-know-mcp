@@ -9,6 +9,10 @@ Run with: pytest --run-integration tests/integration/test_mcp_e2e.py -v
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -17,6 +21,15 @@ import pytest
 from ansible_know.server import mcp
 
 pytestmark = pytest.mark.integration
+
+
+def _ansible_doc_path() -> Path | None:
+    """Capture the parser's preferred executable; absence forbids all spawns."""
+    candidate = Path(sys.executable).parent / "ansible-doc"
+    if candidate.is_file():
+        return candidate.resolve()
+    found = shutil.which("ansible-doc")
+    return Path(found).resolve() if found else None
 
 
 @pytest.fixture
@@ -43,15 +56,42 @@ async def client(tmp_path, monkeypatch, request):
     monkeypatch.setattr(docs, "_page_cache", BoundedCache(max_size=100))
     monkeypatch.setattr(docs, "_manifest_cache", BoundedCache(max_size=50))
     blocker = None
+    blocked_processes = []
     if request.node.get_closest_marker("network") is None:
         blocker = AsyncMock(side_effect=AssertionError("Unexpected external HTTP in deterministic E2E test"))
         monkeypatch.setattr(httpx.AsyncClient, "request", blocker)
+        trusted = _ansible_doc_path()
+        original_run = subprocess.run
+
+        def guarded_run(*popenargs, **kwargs):
+            allowed = False
+            if (
+                trusted is not None and len(popenargs) == 1 and "args" not in kwargs
+                and isinstance(popenargs[0], (list, tuple)) and popenargs[0]
+                and isinstance(popenargs[0][0], (str, Path))
+                and not kwargs.get("shell") and kwargs.get("executable") is None
+            ):
+                try:
+                    executable = Path(popenargs[0][0])
+                    allowed = executable.is_absolute() and executable.resolve() == trusted
+                except (OSError, RuntimeError, ValueError):
+                    allowed = False
+            if not allowed:
+                blocked_processes.append(True)
+                raise AssertionError("Unexpected subprocess in deterministic MCP test")
+            return original_run(*popenargs, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", guarded_run)
     try:
         async with Client(mcp) as c:
             yield c
     finally:
-        if blocker is not None:
-            blocker.assert_not_awaited()
+        violations = []
+        if blocker is not None and blocker.await_count:
+            violations.append("External HTTP should not have been awaited")
+        if blocked_processes:
+            violations.append(f"Unexpected subprocess attempts: {len(blocked_processes)}")
+        assert not violations, "; ".join(violations)
 
 
 class TestDiscoveryTools:

@@ -163,6 +163,11 @@ logic (`src/ansible_know/skills.py`):
 - **Deterministic integration** runs real ansible-doc, in-memory MCP calls, and
   the loopback two-client HTTP isolation test in the required `integration`
   CI job. External HTTP in unmarked MCP tests is rejected by the test fixture.
+  That fixture also permits `subprocess.run` only for the captured canonical
+  ansible-doc executable, rejecting shell/executable overrides and unexpected
+  processes before spawning. Teardown reports attempted HTTP/process calls even
+  if application handlers swallow the assertion. These are current-call-site
+  test guards, not an OS sandbox for ansible-doc, plugins, or arbitrary libraries.
 - **Live-network tests** use the `network` marker and run separately in
   `network (advisory)`. A failed advisory job is not a clean test result:
   inspect its job summary and JUnit artifact, retained for seven days.
