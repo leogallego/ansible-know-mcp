@@ -20,6 +20,7 @@ from ansible_know.config import (
     CORE_PAGES,
     GUIDE_TOPIC_PREFIXES,
     PROJECT_BASE_URLS,
+    USER_AGENT,
 )
 from ansible_know.docs import fetch_rtd_markdown
 from ansible_know.errors import AnsibleKnowError
@@ -54,13 +55,35 @@ def filter_guide_pages(
     return result
 
 
-async def fetch_objects_inv(url: str) -> list[dict[str, str]]:
-    """Download and parse objects.inv, returning std:doc entries."""
+async def fetch_objects_inv(
+    url: str,
+    client: httpx.AsyncClient | None = None,
+) -> list[dict[str, str]]:
+    """Download and parse objects.inv, returning std:doc entries.
+
+    Retries transient HTTP failures (429/5xx, honoring Retry-After) and
+    transport errors with bounded backoff (#284). Raises
+    AnsibleKnowError when attempts are exhausted. Pass ``client`` to
+    reuse a shared client across an entire build run.
+    """
     import sphobjinv as soi
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.get(url)
-        resp.raise_for_status()
+    from ansible_know.retry import get_with_retries
+
+    owned_client = client is None
+    if owned_client:
+        client = httpx.AsyncClient(
+            timeout=30.0, headers={"User-Agent": USER_AGENT},
+        )
+    assert client is not None
+    try:
+        resp = await get_with_retries(
+            client, url, logger=logger,
+            context=f"objects.inv download ({url})",
+        )
+    finally:
+        if owned_client:
+            await client.aclose()
 
     inv = soi.Inventory(plaintext=soi.decompress(resp.content))
     entries = []
@@ -77,13 +100,30 @@ async def fetch_objects_inv(url: str) -> list[dict[str, str]]:
 async def fetch_sitemap_urls(
     sitemap_url: str,
     project_prefix: str,
+    client: httpx.AsyncClient | None = None,
 ) -> list[str]:
-    """Extract URLs from sitemap XML matching a project prefix."""
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.get(sitemap_url)
-        resp.raise_for_status()
+    """Extract URLs from sitemap XML matching a project prefix.
 
+    Same bounded-retry semantics as fetch_objects_inv (#284).
+    """
     import defusedxml.ElementTree as ET
+
+    from ansible_know.retry import get_with_retries
+
+    owned_client = client is None
+    if owned_client:
+        client = httpx.AsyncClient(
+            timeout=30.0, headers={"User-Agent": USER_AGENT},
+        )
+    assert client is not None
+    try:
+        resp = await get_with_retries(
+            client, sitemap_url, logger=logger,
+            context=f"sitemap download ({sitemap_url})",
+        )
+    finally:
+        if owned_client:
+            await client.aclose()
 
     root = ET.fromstring(resp.text)
     ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
@@ -134,10 +174,21 @@ async def build_ansible_core_manifest() -> dict[str, Any]:
     raw_entries = await fetch_objects_inv(inv_url)
     guide_entries = filter_guide_pages(raw_entries, GUIDE_TOPIC_PREFIXES)
 
+    if not guide_entries:
+        raise AnsibleKnowError(
+            f"objects.inv yielded no guide pages for {base_url} — "
+            "refusing to build an empty manifest"
+        )
+
     core_set = set(CORE_PAGES.get("ansible", []))
     files: list[dict[str, Any]] = []
+    fetch_attempts = 0
+    fetch_failures = 0
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(30.0),
+        headers={"User-Agent": USER_AGENT},
+    ) as client:
         for entry in guide_entries:
             name = entry["name"]
             path = f"{name}.html"
@@ -156,11 +207,24 @@ async def build_ansible_core_manifest() -> dict[str, Any]:
 
             if path in core_set:
                 url = f"{base_url}/{path}"
+                fetch_attempts += 1
                 meta = await _fetch_page_metadata(url, client)
                 if meta:
                     file_entry.update(meta)
+                else:
+                    fetch_failures += 1
 
             files.append(file_entry)
+
+    # A mass page-fetch failure (WAF block, outage, rate limit that
+    # survived retries) must abort the build — otherwise a silently
+    # degraded manifest gets shipped (#284). Occasional failures are
+    # tolerated; the metadata simply stays empty for those pages.
+    if fetch_attempts and fetch_failures / fetch_attempts > 0.5:
+        raise AnsibleKnowError(
+            f"{fetch_failures}/{fetch_attempts} core-page fetches failed "
+            f"for {base_url} — refusing to write a degraded manifest"
+        )
 
     return {
         "version": MANIFEST_VERSION,
@@ -180,10 +244,20 @@ async def build_ecosystem_manifest(
     prefix = parsed.path
 
     all_urls = await fetch_sitemap_urls(sitemap_url, prefix)
+    if not all_urls:
+        raise AnsibleKnowError(
+            f"sitemap yielded no URLs for {base_url} — "
+            "refusing to build an empty manifest"
+        )
     core_set = set(CORE_PAGES.get(project_key, []))
     files: list[dict[str, Any]] = []
+    fetch_attempts = 0
+    fetch_failures = 0
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(30.0),
+        headers={"User-Agent": USER_AGENT},
+    ) as client:
         for url in all_urls:
             parsed_url = urlparse(url)
             path = parsed_url.path
@@ -191,7 +265,10 @@ async def build_ecosystem_manifest(
                 path = path[len(prefix):]
             path = path.lstrip("/")
 
+            fetch_attempts += 1
             meta = await _fetch_page_metadata(url, client)
+            if not meta:
+                fetch_failures += 1
             title = meta.get("title", "")
             if not title:
                 title = path.rstrip("/").rsplit("/", 1)[-1].replace("-", " ").replace("_", " ").title()
@@ -208,6 +285,12 @@ async def build_ecosystem_manifest(
                 "lines": meta.get("lines", 0),
                 "tokens": meta.get("tokens", 0),
             })
+
+    if fetch_attempts and fetch_failures / fetch_attempts > 0.5:
+        raise AnsibleKnowError(
+            f"{fetch_failures}/{fetch_attempts} page fetches failed for "
+            f"{base_url} — refusing to write a degraded manifest"
+        )
 
     return {
         "version": MANIFEST_VERSION,

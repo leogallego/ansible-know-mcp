@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
 import time
 from itertools import zip_longest
 from pathlib import Path
@@ -30,6 +29,12 @@ from ansible_know.config import (
     get_rtd_api_token,
 )
 from ansible_know.errors import AnsibleKnowError
+from ansible_know.retry import (
+    MAX_RETRY_ATTEMPTS,
+    RETRY_BACKOFF_BASE,
+    RETRYABLE_STATUS_CODES,
+    parse_retry_after,
+)
 from ansible_know.text_utils import (
     clean_asciidoc,
     clean_rtd_markdown,
@@ -71,9 +76,10 @@ _manifest_cache: BoundedCache[str, list[dict[str, Any]]] = BoundedCache(
 PAGE_CACHE_TTL = 86400
 PAGE_CACHE_MAX = 100
 DOC_RATE_LIMIT_INTERVAL = 1.0
-MAX_RETRY_ATTEMPTS = 3
-RETRY_BACKOFF_BASE = 2.0
-RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+# Retry policy moved to ansible_know.retry (shared with the build-time
+# manifest builder, #284). Aliases keep the historical module attribute
+# paths working for callers and tests.
+_parse_retry_after = parse_retry_after
 
 _page_cache: BoundedCache[str, FetchDocResult] = BoundedCache(
     max_size=PAGE_CACHE_MAX, ttl=PAGE_CACHE_TTL,
@@ -100,19 +106,6 @@ async def _throttle_doc_request() -> None:
 def _is_cf_challenge(resp: httpx.Response) -> bool:
     """Detect Cloudflare managed challenge responses."""
     return "challenge" in resp.headers.get("cf-mitigated", "").lower()
-
-
-def _parse_retry_after(resp: httpx.Response, attempt: int) -> float:
-    """Extract retry delay from Retry-After header or use exponential backoff."""
-    header = resp.headers.get("retry-after", "")
-    if header:
-        try:
-            delay = float(header)
-            if math.isfinite(delay):
-                return max(0.0, min(delay, 30.0))
-        except ValueError:
-            pass
-    return min(RETRY_BACKOFF_BASE ** attempt, 30.0)
 
 
 def _postprocess_entries(

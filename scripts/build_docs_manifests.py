@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
-"""Build all documentation manifests and write to src/ansible_know/data/."""
+"""Build all documentation manifests and write to src/ansible_know/data/.
+
+#284: all manifests are built and validated BEFORE any file is written.
+A failed or truncated rebuild aborts with the bundled manifests
+untouched — a partially refreshed manifest set is never published.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 
@@ -26,6 +32,67 @@ PROJECT_MANIFEST_NAMES = {
     "molecule": "molecule_manifest.json",
 }
 
+# A rebuilt manifest smaller than this fraction of the currently bundled
+# one signals upstream breakage (WAF block, sitemap truncation), not a
+# real docs change. The rebuild is rejected and bundled files preserved.
+MIN_SIZE_FRACTION = 0.5
+
+# Test-injection point: maps project key -> async builder. Resolved at
+# call time (see _get_builder) so patching either this dict or the
+# underlying build functions works.
+_BUILDERS: dict = {}
+
+
+def _get_builder(project: str):
+    """Resolve the builder for a project at call time.
+
+    ``_BUILDERS`` entries (test injection) win; otherwise the module
+    global for ansible-core or a closure over build_ecosystem_manifest.
+    """
+    if project in _BUILDERS:
+        return _BUILDERS[project]
+
+    if project == "ansible":
+        return build_ansible_core_manifest
+
+    async def _build():
+        return await build_ecosystem_manifest(project)
+
+    return _build
+
+
+async def build_all_manifests(data_dir: Path) -> dict[str, dict]:
+    """Build every manifest in memory and validate against bundled sizes.
+
+    Raises without writing anything if any build fails or a rebuild
+    shrinks below MIN_SIZE_FRACTION of the currently bundled manifest.
+    """
+    manifests: dict[str, dict] = {}
+    for project in ["ansible", *ECOSYSTEM_PROJECTS]:
+        manifests[project] = await _get_builder(project)()
+
+    for project, manifest in manifests.items():
+        name = PROJECT_MANIFEST_NAMES[project]
+        bundled = data_dir / name
+        if bundled.exists():
+            with open(bundled, encoding="utf-8") as f:
+                bundled_count = len(json.load(f).get("files", []))
+            rebuilt_count = len(manifest.get("files", []))
+            if bundled_count > 0 and rebuilt_count < bundled_count * MIN_SIZE_FRACTION:
+                raise RuntimeError(
+                    f"Rebuilt {name} has {rebuilt_count} files but the bundled "
+                    f"manifest has {bundled_count} — refusing to publish a "
+                    "truncated manifest set (bundled files preserved)"
+                )
+
+    return manifests
+
+
+def write_manifests(manifests: dict[str, dict], data_dir: Path) -> None:
+    """Write validated manifests to disk. Only called after a full build."""
+    for project, manifest in manifests.items():
+        write_manifest(manifest, data_dir / PROJECT_MANIFEST_NAMES[project])
+
 
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
@@ -33,16 +100,13 @@ async def main() -> None:
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-    logger.info("Building ansible-core manifest from objects.inv...")
-    core_manifest = await build_ansible_core_manifest()
-    write_manifest(core_manifest, DATA_DIR / PROJECT_MANIFEST_NAMES["ansible"])
-    logger.info("ansible-core: %d entries", len(core_manifest["files"]))
+    manifests = await build_all_manifests(DATA_DIR)
+    write_manifests(manifests, DATA_DIR)
 
-    for project in ECOSYSTEM_PROJECTS:
-        logger.info("Building %s manifest from sitemap...", project)
-        manifest = await build_ecosystem_manifest(project)
-        write_manifest(manifest, DATA_DIR / PROJECT_MANIFEST_NAMES[project])
-        logger.info("%s: %d entries", project, len(manifest["files"]))
+    for project, manifest in manifests.items():
+        logger.info(
+            "%s: %d entries", project, len(manifest.get("files", [])),
+        )
 
     logger.info("Done. All manifests written to %s", DATA_DIR)
 
