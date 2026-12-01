@@ -361,6 +361,154 @@ class TestSearchCollections:
         assert result["collections"] == []
 
 
+class TestSearchCollectionsCache:
+    """#277: per-server TTL cache for collection searches."""
+
+    @pytest.fixture(autouse=True)
+    def _clean_search_cache(self):
+        from ansible_know import galaxy
+        galaxy._search_cache.clear()
+        yield
+        galaxy._search_cache.clear()
+
+    def _search_http_counter(self):
+        """Mock Galaxy HTTP, counting search endpoint calls."""
+        async def mock_api_get(self_client, path, params=None, timeout=None):
+            if "search/collection-versions" in path:
+                self.search_calls += 1
+                return SAMPLE_SEARCH_RESPONSE
+            if "netbox/netbox/" in path:
+                return SAMPLE_DETAIL_RESPONSE
+            return {"download_count": 0, "highest_version": {"version": "1.0.0"}}
+
+        self.search_calls = 0
+        return _mock_search_context(mock_api_get)
+
+    @pytest.mark.asyncio
+    async def test_warm_call_skips_http(self):
+        with self._search_http_counter():
+            client = _skip_discovery(GalaxyClient())
+            first = await client.search_collections("netbox")
+            assert self.search_calls == 1
+            second = await client.search_collections("netbox")
+            assert self.search_calls == 1, "warm call must not hit the search API"
+        assert second == first
+
+    @pytest.mark.asyncio
+    async def test_different_query_is_a_cache_miss(self):
+        with self._search_http_counter():
+            client = _skip_discovery(GalaxyClient())
+            await client.search_collections("netbox")
+            await client.search_collections("kubernetes")
+            assert self.search_calls == 2
+
+    @pytest.mark.asyncio
+    async def test_different_tags_are_a_cache_miss(self):
+        with self._search_http_counter():
+            client = _skip_discovery(GalaxyClient())
+            await client.search_collections("netbox")
+            await client.search_collections("netbox", tags="networking")
+            assert self.search_calls == 2
+
+    @pytest.mark.asyncio
+    async def test_server_identity_partition(self):
+        with self._search_http_counter():
+            default_client = _skip_discovery(GalaxyClient())
+            other_client = _skip_discovery(
+                GalaxyClient(base_url="https://hub.example.com/api"),
+                base="https://hub.example.com/api",
+            )
+            await default_client.search_collections("netbox")
+            await other_client.search_collections("netbox")
+            assert self.search_calls == 2, "different servers must not share cache"
+
+    @pytest.mark.asyncio
+    async def test_error_is_not_cached_as_empty(self):
+        from ansible_know.errors import GalaxyError
+
+        calls = {"n": 0}
+
+        async def flaky_api_get(self_client, path, params=None, timeout=None):
+            if "search/collection-versions" in path:
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise GalaxyError("503 from upstream")
+                return SAMPLE_SEARCH_RESPONSE
+            if "netbox/netbox/" in path:
+                return SAMPLE_DETAIL_RESPONSE
+            return {"download_count": 0, "highest_version": {"version": "1.0.0"}}
+
+        with _mock_search_context(flaky_api_get):
+            client = _skip_discovery(GalaxyClient())
+            with pytest.raises(GalaxyError):
+                await client.search_collections("netbox")
+            result = await client.search_collections("netbox")
+            assert calls["n"] == 2, "the failed attempt must not have been cached"
+            assert result["count"] >= 1
+
+    @pytest.mark.asyncio
+    async def test_legitimate_empty_result_is_cached(self):
+        async def empty_api_get(self_client, path, params=None, timeout=None):
+            if "search/collection-versions" in path:
+                self.search_calls += 1
+                return {"meta": {"count": 0}, "links": {}, "data": []}
+            return {"download_count": 0, "highest_version": {"version": "1.0.0"}}
+
+        self.search_calls = 0
+        with _mock_search_context(empty_api_get):
+            client = _skip_discovery(GalaxyClient())
+            first = await client.search_collections("zzqxv")
+            second = await client.search_collections("zzqxv")
+            assert self.search_calls == 1, "legitimate empty results are cached"
+        assert first == second == {"query": "zzqxv", "count": 0, "collections": []}
+
+    @pytest.mark.asyncio
+    async def test_mutated_result_does_not_contaminate_cache(self):
+        with self._search_http_counter():
+            client = _skip_discovery(GalaxyClient())
+            first = await client.search_collections("netbox")
+            first["collections"].clear()
+            first["count"] = 0
+            first["query"] = "tampered"
+            second = await client.search_collections("netbox")
+            assert self.search_calls == 1
+        assert second["count"] >= 1
+        assert second["query"] == "netbox"
+        assert second["collections"]
+
+    @pytest.mark.asyncio
+    async def test_ttl_expiry(self, monkeypatch):
+        import time as time_mod
+
+        from ansible_know import galaxy
+
+        with self._search_http_counter():
+            client = _skip_discovery(GalaxyClient())
+            await client.search_collections("netbox")
+            assert self.search_calls == 1
+            # Age every cache entry past the TTL without sleeping.
+            now = time_mod.monotonic()
+            with galaxy._search_cache._lock:
+                for key, (value, _ts) in list(galaxy._search_cache._data.items()):
+                    galaxy._search_cache._data[key] = (
+                        value, now - galaxy._search_cache._ttl - 1,
+                    )
+            await client.search_collections("netbox")
+            assert self.search_calls == 2, "expired entries must be refetched"
+
+    @pytest.mark.asyncio
+    async def test_clear_cache_invalidates(self):
+        from ansible_know import galaxy
+
+        with self._search_http_counter():
+            client = _skip_discovery(GalaxyClient())
+            await client.search_collections("netbox")
+            assert self.search_calls == 1
+            galaxy.clear_cache()
+            await client.search_collections("netbox")
+            assert self.search_calls == 2, "clear_cache() must invalidate searches"
+
+
 class TestDetailEnrichmentFailure:
     @pytest.mark.asyncio
     async def test_enrichment_failure_sets_zero_downloads(self):

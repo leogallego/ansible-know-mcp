@@ -7,6 +7,7 @@ from Ansible Galaxy without requiring local collection installation.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import re
 import threading
@@ -51,6 +52,19 @@ _version_cache: BoundedCache[tuple[str, str, str, str], str] = BoundedCache(
 )
 _blob_cache: BoundedCache[tuple[str, str, str, str, str], dict[str, Any]] = BoundedCache(
     max_size=50, ttl=CACHE_TTL_SECONDS,
+)
+
+# Collection-search results cache (#277): memory-only, keyed by server
+# identity + query + tags. Discovery favors latency over absolute
+# freshness; a 15-minute TTL bounds staleness and clear_cache(scope=
+# "galaxy") invalidates immediately. No disk persistence — search
+# results are cheap to refetch and would bloat the cache file. Only
+# successful responses are stored: auth failures and transient outages
+# raise before the put, so they are never cached as empty results.
+SEARCH_CACHE_TTL_SECONDS = 900
+SEARCH_CACHE_MAX_ENTRIES = 128
+_search_cache: BoundedCache[tuple[str, str, str, str], dict[str, Any]] = BoundedCache(
+    max_size=SEARCH_CACHE_MAX_ENTRIES, ttl=SEARCH_CACHE_TTL_SECONDS,
 )
 
 _LEGACY_CACHE_FILES = (
@@ -104,6 +118,7 @@ def clear_cache() -> None:
     _ensure_legacy_caches_retired()
     _version_cache.clear()
     _blob_cache.clear()
+    _search_cache.clear()
 
 
 def _parse_fqcn(module_name: str) -> tuple[str, str, str]:
@@ -498,6 +513,13 @@ class GalaxyClient:
     async def search_collections(
         self, query: str, tags: str | None = None,
     ) -> dict[str, Any]:
+        cache_key = (*self._cache_identity(), query, tags or "")
+        cached = _search_cache.get(cache_key)
+        if cached is not None:
+            # Deep copy: callers may mutate the returned result; the cache
+            # must never observe those mutations (#277).
+            return copy.deepcopy(cached)
+
         await self._discover_api_root()
         search_url = self._build_v3_url("plugin", "ansible", "search", "collection-versions")
         search_params: dict[str, str] = {
@@ -568,11 +590,16 @@ class GalaxyClient:
 
         candidates.sort(key=lambda c: c.get("download_count", 0), reverse=True)
 
-        return {
+        result = {
             "query": query,
             "count": len(candidates),
             "collections": candidates,
         }
+        # Cache only successful responses: GalaxyError from the search or
+        # enrichment calls above has already propagated, so auth failures
+        # and transient outages are never stored as (empty) results (#277).
+        _search_cache.put(cache_key, copy.deepcopy(result))
+        return result
 
     async def _fetch_docs_blob(
         self, namespace: str, name: str, version: str,
