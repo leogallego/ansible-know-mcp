@@ -1,8 +1,15 @@
 """Shared test fixtures."""
 
 import json
+import os
+import socket
 
 import pytest
+
+# The unit suite must be hermetic (#295): the server's PyPI update check
+# runs during lifespan and would otherwise make a real pypi.org call in
+# every test that spins up the MCP server.
+os.environ.setdefault("ANSIBLE_KNOW_SKIP_UPDATE_CHECK", "1")
 
 
 def pytest_addoption(parser):
@@ -455,3 +462,37 @@ def sample_plugin_list_json():
 @pytest.fixture
 def sample_docs_blob_with_plugins():
     return SAMPLE_DOCS_BLOB_WITH_PLUGINS
+
+
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+
+
+@pytest.fixture(autouse=True)
+def _no_external_dns(request, monkeypatch):
+    """Fail any unit test that resolves an external hostname (#295).
+
+    The unit suite must be hermetic. Integration tests (which carry the
+    ``integration`` marker, including every ``network`` test) are
+    exempt. Loopback names still resolve so in-process servers on
+    127.0.0.1 keep working.
+
+    This is the enforcement half of #295: the pypi.org update check and
+    the galaxy.ansible.com fallback leaked real network calls here
+    without failing, because their error paths swallow connection
+    errors. A DNS attempt now fails loudly instead.
+    """
+    if request.node.get_closest_marker("integration"):
+        return
+
+    real_getaddrinfo = socket.getaddrinfo
+
+    def guarded_getaddrinfo(host, *args, **kwargs):
+        if isinstance(host, str) and host.lower() not in _LOOPBACK_HOSTS:
+            raise AssertionError(
+                f"unit test resolved external host {host!r} — the unit "
+                "suite must not touch the network (#295). Mock the HTTP "
+                "seam instead."
+            )
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", guarded_getaddrinfo)
