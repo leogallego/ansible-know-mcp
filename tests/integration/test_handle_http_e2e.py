@@ -169,10 +169,14 @@ async def test_real_http_two_clients_isolated_and_reconnect(_patched_server_stat
             assert json.loads(resources[0].text) == {}
 
         # c2's workspace never ensured community.general — it must not see it.
+        # The miss is flagged isError on the wire (#276): doc_source
+        # "unavailable" results are total failures that keep their payload.
         miss_res = await c2.call_tool(
             "get_module_doc",
             {"module_name": "community.general.ufw", "collection_handle": h2},
+            raise_on_error=False,
         )
+        assert miss_res.is_error
         miss_data = _extract_data(miss_res)
         assert "error" in miss_data
 

@@ -110,7 +110,7 @@ decorated tool, resource, and prompt handler functions. FastMCP manages:
 |-----------|------|--------|
 | In (from Transport) | `Context` | `fastmcp.Context` |
 | In (from Transport) | Tool parameters | `Annotated[str, ...]`, `Annotated[str \| None, ...]` |
-| Out (to Transport) | Tool results | `dict[str, Any]`, `str`, `list[dict]` |
+| Out (to Transport) | Tool results | `dict[str, Any]`, `str`, `list[dict]`; error dicts are wrapped into FastMCP `ToolResult(is_error=True)` at registration (#276) |
 | Shared (lifespan) | `httpx.AsyncClient` | Via `LifespanContext["http_client"]` |
 | Shared (lifespan) | `SharedState` | Via `LifespanContext["shared"]` — process-wide galaxy servers + version info |
 | Shared (lifespan) | `SessionManager` | Via `LifespanContext["sessions"]` — handle-keyed per-session state registry |
@@ -429,6 +429,51 @@ Tool handlers follow a consistent pattern:
 4. Never raise exceptions to the Transport layer
 
 This is a correct MCP pattern — tools should return error dicts, not raise.
+
+#### MCP `isError` signaling (#276)
+
+Since the error-contract PR (#276/#195/#278), the "never raise" contract is
+combined with wire-level error signaling:
+
+- Handlers still **return plain error dicts**. At **registration time**,
+  `_mcp_tool()` wraps every tool with `_flag_error_results()`:
+  any return dict carrying a top-level `error: str` is converted to a
+  FastMCP `ToolResult(structured_content=<dict>, is_error=True)`, which the
+  Transport layer serializes as `isError: true` on the wire. The structured
+  payload (and its JSON text mirror) is unchanged, so clients that parse
+  `{"error": ...}` keep working while clients that branch on `isError`
+  correctly observe failure.
+- Results with `doc_source: "unavailable"` plus an `error` field are flagged
+  too — they are total failures of the doc request that preserve identifying
+  context in their payload.
+- **Documented partial successes are not flagged**: they carry no top-level
+  `error` key. Examples: `generate_collection_skills` (per-item
+  `succeeded`/`failed`/`total` counts) and multi-type `search_plugins` (only
+  returns `{"error": ...}` when *all* plugin types fail).
+
+#### Exception classification (#195)
+
+Each handler's boundary catch delegates to `_tool_error(exc, tool, ...)`:
+
+- **Expected failures** — the `errors.py` hierarchy (`AnsibleKnowError`
+  subclasses), `OSError`, and `httpx.HTTPError` — log at WARNING and return
+  the sanitized message.
+- **Anything else is a programming defect**: logged at ERROR with the full
+  traceback via `logger.exception` so tests and CI surface it; the client
+  still receives the sanitized error-dict shape.
+- Intentional boundary catch-alls are preserved and must not be "narrowed":
+  `_is_local_request()` (fail-closed transport detection), `_maybe_warn_upgrade()`
+  (best-effort notice), the periodic background tasks, and per-item catches
+  inside `generate_collection_skills` (partial-success accounting, split into
+  expected/defect logging).
+
+#### Sanitized actionable messages (#278)
+
+`ansible-galaxy` stderr is not surfaced raw. `collections._extract_galaxy_error()`
+leads the client-facing message with the `[ERROR]`/`ERROR!` block (including
+continuation lines), demotes unrelated `[WARNING]` noise to the server log,
+and applies `sanitize_error()` path redaction — including for local calls.
+The full sanitized stderr is always logged for diagnosis.
 
 ---
 

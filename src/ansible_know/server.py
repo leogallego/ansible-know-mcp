@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ from typing import Annotated, Any
 import httpx
 from fastmcp import Context, FastMCP
 from fastmcp.server.lifespan import lifespan
+from fastmcp.tools import ToolResult
 from mcp.types import ToolAnnotations
 
 from ansible_know.async_utils import run_in_executor
@@ -90,6 +92,74 @@ logger = logging.getLogger("ansible_know")
 _VERSION = pkg_version("ansible-know-mcp")
 
 _VERSION_CHECK_INTERVAL = 6 * 3600  # 6 hours
+
+# Exceptions that represent *expected* tool failures: the errors.py domain
+# hierarchy, OS/filesystem errors, and HTTP transport errors. Anything else
+# reaching a handler's boundary catch is a programming defect and is logged
+# with a full traceback (see _tool_error).
+_EXPECTED_TOOL_ERRORS = (AnsibleKnowError, OSError, httpx.HTTPError)
+
+
+def _tool_error(
+    exc: Exception, tool: str, hint_namespace: str | None = None,
+) -> dict[str, str]:
+    """Classify one tool failure into the shared error-dict payload (#195).
+
+    Expected failures — the ``errors.py`` hierarchy, OS/filesystem errors,
+    and HTTP transport errors — log at WARNING with their message.
+    Anything else is a programming defect: it is logged at ERROR with the
+    full traceback via ``logger.exception`` so tests and CI surface it,
+    while the client still receives the same sanitized error-dict shape.
+
+    The returned dict is flagged ``isError: true`` at the transport
+    boundary by ``_flag_error_results``.
+    """
+    message = maybe_add_hint(sanitize_error(str(exc)), hint_namespace)
+    if isinstance(exc, _EXPECTED_TOOL_ERRORS):
+        logger.warning("%s failed: %s", tool, exc)
+    else:
+        logger.exception("%s failed unexpectedly: %s", tool, exc)
+    return {"error": message}
+
+
+def _flag_error_results(fn):
+    """Flag error-dict tool returns with the MCP ``isError`` flag (#276).
+
+    Tool handlers keep returning plain error dicts (the documented
+    "tools return error dicts, not raise" contract). This registration-time
+    wrapper converts any return dict carrying a top-level ``error: str``
+    into a ``ToolResult`` with ``is_error=True`` at the transport boundary,
+    so MCP clients can programmatically distinguish failure from success.
+    The structured payload is preserved verbatim — including the
+    ``doc_source: "unavailable"`` results that carry identifying context
+    (module name, params) alongside the error.
+
+    Returns without an ``error`` field — including documented partial
+    successes such as ``generate_collection_skills`` (``succeeded``/``failed``
+    counts) and multi-type ``search_plugins`` — pass through unflagged.
+    """
+    @functools.wraps(fn)
+    async def _flagged(*args, **kwargs):
+        result = await fn(*args, **kwargs)
+        if isinstance(result, dict) and isinstance(result.get("error"), str):
+            return ToolResult(
+                content=result, structured_content=result, is_error=True,
+            )
+        return result
+    return _flagged
+
+
+def _mcp_tool(*args, **kwargs):
+    """Register a tool whose error-dict returns are flagged ``isError`` (#276).
+
+    The registered MCP tool wraps the handler with ``_flag_error_results``;
+    the module-level function is returned unchanged so direct callers (and
+    unit tests) keep seeing plain dicts.
+    """
+    def _register(fn):
+        mcp.tool(*args, **kwargs)(_flag_error_results(fn))
+        return fn
+    return _register
 
 # Module-level references for resource functions (no FastMCP Context).
 _shared_state: SharedState | None = None
@@ -437,7 +507,7 @@ async def _periodic_version_check(
 # --- Discovery tools (read-only) ---
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def search_modules(
     keyword: Annotated[str, "Search term to match against module names and descriptions"],
     namespace: Annotated[str | None, "Optional collection namespace filter (e.g. 'community.docker')"] = None,
@@ -471,11 +541,10 @@ async def search_modules(
             results = dict(list(results.items())[:SEARCH_MODULES_LIMIT])
         return results
     except Exception as exc:
-        logger.warning("search_modules failed: %s", exc)
-        return {"error": maybe_add_hint(sanitize_error(str(exc)), namespace)}
+        return _tool_error(exc, "search_modules", namespace)
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def search_plugins(
     keyword: Annotated[str, "Search term to match against plugin names and descriptions"],
     plugin_type: Annotated[
@@ -545,11 +614,10 @@ async def search_plugins(
             results = dict(list(results.items())[:SEARCH_MODULES_LIMIT])
         return results
     except Exception as exc:
-        logger.warning("search_plugins failed: %s", exc)
-        return {"error": maybe_add_hint(sanitize_error(str(exc)), namespace)}
+        return _tool_error(exc, "search_plugins", namespace)
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def get_module_doc(
     module_name: Annotated[str, "Fully-qualified collection name (e.g. 'ansible.builtin.copy')"],
     collection_handle: Annotated[
@@ -588,12 +656,10 @@ async def get_module_doc(
             result["error"] = maybe_add_hint(result["error"], ns)
         return result
     except Exception as exc:
-        logger.warning("get_module_doc failed: %s", exc)
-        ns = extract_collection_fqcn(module_name)
-        return {"error": maybe_add_hint(sanitize_error(str(exc)), ns)}
+        return _tool_error(exc, "get_module_doc", extract_collection_fqcn(module_name))
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def get_role_doc(
     role_name: Annotated[str, "Fully-qualified role name (e.g. 'fedora.linux_system_roles.timesync')"],
     collection_handle: Annotated[
@@ -630,16 +696,14 @@ async def get_role_doc(
             collections_path=state.collection_manager.get_collections_path(),
         )
     except Exception as exc:
-        logger.warning("get_role_doc failed: %s", exc)
-        ns = extract_collection_fqcn(role_name)
-        return {"error": maybe_add_hint(sanitize_error(str(exc)), ns)}
+        return _tool_error(exc, "get_role_doc", extract_collection_fqcn(role_name))
 
 
 # Discovery tool: reads only the shared galaxy_servers config (no per-client state),
 # so it deliberately takes NO collection_handle and works on remote without one —
 # lets clients discover collections before installing. The collection-touching tools
 # DO require a handle for per-client isolation (see _resolve_handle).
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def get_standalone_role_doc(
     role_name: Annotated[
         str,
@@ -671,11 +735,10 @@ async def get_standalone_role_doc(
             galaxy_servers=galaxy_servers,
         )
     except Exception as exc:
-        logger.warning("get_standalone_role_doc failed: %s", exc)
-        return {"error": sanitize_error(str(exc))}
+        return _tool_error(exc, "get_standalone_role_doc")
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def get_plugin_doc(
     plugin_name: Annotated[str, "Fully-qualified plugin name (e.g. 'netbox.netbox.nb_lookup')"],
     plugin_type: Annotated[
@@ -717,12 +780,10 @@ async def get_plugin_doc(
             collections_path=state.collection_manager.get_collections_path(),
         )
     except Exception as exc:
-        logger.warning("get_plugin_doc failed: %s", exc)
-        ns = extract_collection_fqcn(plugin_name)
-        return {"error": maybe_add_hint(sanitize_error(str(exc)), ns)}
+        return _tool_error(exc, "get_plugin_doc", extract_collection_fqcn(plugin_name))
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def search_docs(
     query: Annotated[str, "Search term to match against documentation titles, summaries, and topics"],
     source: Annotated[
@@ -764,11 +825,10 @@ async def search_docs(
             core_only=core_only, http_client=_get_http_client(ctx),
         )
     except Exception as exc:
-        logger.warning("search_docs failed: %s", exc)
-        return {"error": sanitize_error(str(exc))}
+        return _tool_error(exc, "search_docs")
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def fetch_doc(
     url: Annotated[
         str,
@@ -816,16 +876,13 @@ async def fetch_doc(
         return await docs.fetch_doc_content(
             url=url, max_tokens=max_tokens, http_client=_get_http_client(ctx),
         )
-    except (AnsibleKnowError, ValidationError) as exc:
-        return {"error": str(exc)}
     except Exception as exc:
-        logger.warning("fetch_doc failed: %s", exc)
-        return {"error": sanitize_error(str(exc))}
+        return _tool_error(exc, "fetch_doc")
 
 
 # Discovery tool: no collection_handle — reads only shared galaxy_servers config,
 # works on remote without one (see get_standalone_role_doc for the full rationale).
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def search_collections(
     query: Annotated[str, "Search keyword (e.g., 'netbox', 'cisco ios', 'vmware')"],
     tags: Annotated[str | None, "Optional comma-separated Galaxy tags to filter (e.g., 'networking,cloud')"] = None,
@@ -864,13 +921,12 @@ async def search_collections(
             client_factory=_galaxy_factory(ctx),
         )
     except Exception as exc:
-        logger.warning("search_collections failed: %s", exc)
-        return {"error": sanitize_error(str(exc))}
+        return _tool_error(exc, "search_collections")
 
 
 # Discovery tool: no collection_handle — reads only shared galaxy_servers config,
 # works on remote without one (see get_standalone_role_doc for the full rationale).
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def search_standalone_roles(
     query: Annotated[str, "Search keyword for Galaxy standalone/legacy roles (keywords search)"],
     tags: Annotated[
@@ -913,11 +969,10 @@ async def search_standalone_roles(
             galaxy_servers=galaxy_servers,
         )
     except Exception as exc:
-        logger.warning("search_standalone_roles failed: %s", exc)
-        return {"error": sanitize_error(str(exc))}
+        return _tool_error(exc, "search_standalone_roles")
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def get_collection_manifest(
     collection_namespace: Annotated[str, "Collection namespace (e.g. 'netbox.netbox')"],
     collection_handle: Annotated[
@@ -1025,14 +1080,11 @@ async def get_collection_manifest(
             collection_version=installed_version,
         )
         return manifest
-    except ValidationError:
-        raise
     except Exception as exc:
-        logger.warning("get_collection_manifest failed: %s", exc)
-        return {"error": maybe_add_hint(sanitize_error(str(exc)), collection_namespace)}
+        return _tool_error(exc, "get_collection_manifest", collection_namespace)
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def get_collection_docs(
     collection_namespace: Annotated[str, "Collection namespace (e.g. 'netbox.netbox')"],
     version: Annotated[str | None, "Optional version (e.g. '3.23.0'). If omitted, uses latest."] = None,
@@ -1073,11 +1125,10 @@ async def get_collection_docs(
             client_factory=_galaxy_factory(ctx),
         )
     except Exception as exc:
-        logger.warning("get_collection_docs failed: %s", exc)
-        return {"error": maybe_add_hint(sanitize_error(str(exc)), collection_namespace)}
+        return _tool_error(exc, "get_collection_docs", collection_namespace)
 
 
-@mcp.tool(annotations=ToolAnnotations(idempotentHint=True, readOnlyHint=False, destructiveHint=False))
+@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True, readOnlyHint=False, destructiveHint=False))
 async def ensure_collection(
     collection_namespace: Annotated[str, "Collection namespace (e.g. 'netbox.netbox')"],
     version: Annotated[
@@ -1133,14 +1184,13 @@ async def ensure_collection(
         )
         return result
     except Exception as exc:
-        logger.warning("ensure_collection failed: %s", exc)
-        return {"error": sanitize_error(str(exc))}
+        return _tool_error(exc, "ensure_collection")
 
 
 # --- Skill management tools ---
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def list_skills(
     collection: Annotated[
         str | None,
@@ -1173,11 +1223,10 @@ async def list_skills(
 
         return await run_in_executor(_list_skills)
     except Exception as exc:
-        logger.warning("list_skills failed: %s", exc)
-        return {"error": sanitize_error(str(exc))}
+        return _tool_error(exc, "list_skills")
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def get_skill(
     skill_name: Annotated[
         str,
@@ -1207,16 +1256,11 @@ async def get_skill(
             return get_skill_sync(get_skills_dirs(), skill_name)
 
         return await run_in_executor(_read_skill)
-    except FileNotFoundError as exc:
-        return {"error": str(exc)}
-    except ValidationError as exc:
-        return {"error": str(exc)}
     except Exception as exc:
-        logger.warning("get_skill failed: %s", exc)
-        return {"error": sanitize_error(str(exc))}
+        return _tool_error(exc, "get_skill")
 
 
-@mcp.tool(annotations=ToolAnnotations(idempotentHint=True))
+@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True))
 async def generate_skill(
     module_name: Annotated[str, "Fully-qualified module name (e.g. 'ansible.builtin.copy')"],
     install_to: Annotated[
@@ -1281,12 +1325,10 @@ async def generate_skill(
     except ValidationError as exc:
         return {"error": str(exc)}
     except Exception as exc:
-        logger.warning("generate_skill failed: %s", exc)
-        ns = extract_collection_fqcn(module_name)
-        return {"error": maybe_add_hint(sanitize_error(str(exc)), ns)}
+        return _tool_error(exc, "generate_skill", extract_collection_fqcn(module_name))
 
 
-@mcp.tool(annotations=ToolAnnotations(idempotentHint=True))
+@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True))
 async def generate_role_skill(
     role_name: Annotated[str, "Fully-qualified role name (e.g. 'fedora.linux_system_roles.timesync')"],
     install_to: Annotated[
@@ -1350,12 +1392,10 @@ async def generate_role_skill(
     except ValidationError as exc:
         return {"error": str(exc)}
     except Exception as exc:
-        logger.warning("generate_role_skill failed: %s", exc)
-        ns = extract_collection_fqcn(role_name)
-        return {"error": maybe_add_hint(sanitize_error(str(exc)), ns)}
+        return _tool_error(exc, "generate_role_skill", extract_collection_fqcn(role_name))
 
 
-@mcp.tool(annotations=ToolAnnotations(idempotentHint=True))
+@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True))
 async def generate_plugin_skill(
     plugin_name: Annotated[str, "Fully-qualified plugin name (e.g. 'netbox.netbox.nb_lookup')"],
     plugin_type: Annotated[
@@ -1427,12 +1467,10 @@ async def generate_plugin_skill(
     except ValidationError as exc:
         return {"error": str(exc)}
     except Exception as exc:
-        logger.warning("generate_plugin_skill failed: %s", exc)
-        ns = extract_collection_fqcn(plugin_name)
-        return {"error": maybe_add_hint(sanitize_error(str(exc)), ns)}
+        return _tool_error(exc, "generate_plugin_skill", extract_collection_fqcn(plugin_name))
 
 
-@mcp.tool(annotations=ToolAnnotations(idempotentHint=True))
+@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True))
 async def generate_collection_skills(
     collection_namespace: Annotated[str, "Collection namespace (e.g. 'netbox.netbox')"],
     install_to: Annotated[
@@ -1556,8 +1594,11 @@ async def generate_collection_skills(
                 output_dir = base_dir / collection_dir_name / skills.fqcn_to_skill_name(module_name)
                 await run_in_executor(skills.write_module_skill_package, output_dir, metadata)
                 succeeded += 1
-            except Exception as exc:
+            except AnsibleDocError as exc:
                 logger.warning("Module skill generation failed for %s: %s", module_name, exc)
+                failed += 1
+            except Exception:
+                logger.exception("Module skill generation failed unexpectedly for %s", module_name)
                 failed += 1
 
         # Generate module skills from Galaxy batch (when not installed locally)
@@ -1570,8 +1611,11 @@ async def generate_collection_skills(
                 output_dir = base_dir / collection_dir_name / skills.fqcn_to_skill_name(module_fqcn)
                 await run_in_executor(skills.write_module_skill_package, output_dir, module_meta)
                 succeeded += 1
-            except Exception as exc:
+            except AnsibleDocError as exc:
                 logger.warning("Module skill generation failed for %s: %s", module_fqcn, exc)
+                failed += 1
+            except Exception:
+                logger.exception("Module skill generation failed unexpectedly for %s", module_fqcn)
                 failed += 1
 
         # Generate role skills
@@ -1611,8 +1655,11 @@ async def generate_collection_skills(
                     skills.write_role_skill_package, output_dir, role_meta,
                 )
                 succeeded += 1
-            except Exception as exc:
+            except AnsibleDocError as exc:
                 logger.warning("Role skill generation failed for %s: %s", role_fqcn, exc)
+                failed += 1
+            except Exception:
+                logger.exception("Role skill generation failed unexpectedly for %s", role_fqcn)
                 failed += 1
 
         # Generate plugin skills — one (chunked) ansible-doc call per plugin type.
@@ -1659,8 +1706,11 @@ async def generate_collection_skills(
                         skills.write_plugin_skill_package, output_dir, meta,
                     )
                     succeeded += 1
-                except Exception as exc:
+                except AnsibleDocError as exc:
                     logger.warning("Plugin skill generation failed for %s: %s", pfqcn, exc)
+                    failed += 1
+                except Exception:
+                    logger.exception("Plugin skill generation failed unexpectedly for %s", pfqcn)
                     failed += 1
 
         manifest = await run_in_executor(
@@ -1713,11 +1763,10 @@ async def generate_collection_skills(
     except ValidationError as exc:
         return {"error": str(exc)}
     except Exception as exc:
-        logger.warning("generate_collection_skills failed: %s", exc)
-        return {"error": maybe_add_hint(sanitize_error(str(exc)), collection_namespace)}
+        return _tool_error(exc, "generate_collection_skills", collection_namespace)
 
 
-@mcp.tool(annotations=ToolAnnotations(idempotentHint=True, readOnlyHint=False, destructiveHint=True))
+@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True, readOnlyHint=False, destructiveHint=True))
 async def package_as_plugin(
     collection: Annotated[
         str,
@@ -1829,16 +1878,11 @@ async def package_as_plugin(
             )
 
         return await run_in_executor(_package)
-    except FileNotFoundError as exc:
-        return {"error": sanitize_error(str(exc))}
-    except ValidationError as exc:
-        return {"error": str(exc)}
     except Exception as exc:
-        logger.warning("package_as_plugin failed: %s", exc)
-        return {"error": sanitize_error(str(exc))}
+        return _tool_error(exc, "package_as_plugin")
 
 
-@mcp.tool(annotations=ToolAnnotations(idempotentHint=True, readOnlyHint=False, destructiveHint=True))
+@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True, readOnlyHint=False, destructiveHint=True))
 async def package_for_lola(
     collection: Annotated[
         str,
@@ -1922,19 +1966,14 @@ async def package_for_lola(
             )
 
         return await run_in_executor(_package)
-    except FileNotFoundError as exc:
-        return {"error": sanitize_error(str(exc))}
-    except ValidationError as exc:
-        return {"error": str(exc)}
     except Exception as exc:
-        logger.warning("package_for_lola failed: %s", exc)
-        return {"error": sanitize_error(str(exc))}
+        return _tool_error(exc, "package_for_lola")
 
 
 _VALID_CACHE_SCOPES = {"galaxy", "docs"}
 
 
-@mcp.tool(annotations=ToolAnnotations(idempotentHint=True, readOnlyHint=False, destructiveHint=False))
+@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True, readOnlyHint=False, destructiveHint=False))
 async def clear_cache(
     scope: Annotated[
         str | None,

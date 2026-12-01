@@ -112,14 +112,19 @@ class TestDiscoveryTools:
         assert all(k.startswith("ansible.builtin.") for k in data)
 
     async def test_search_modules_empty_keyword(self, client):
-        result = await client.call_tool("search_modules", {"keyword": ""})
+        result = await client.call_tool(
+            "search_modules", {"keyword": ""}, raise_on_error=False,
+        )
+        assert result.is_error
         data = _extract_data(result)
-        assert len(data) > 0
+        assert "error" in data
 
     async def test_search_modules_invalid_namespace(self, client):
         result = await client.call_tool(
             "search_modules", {"keyword": "copy", "namespace": "bad"},
+            raise_on_error=False,
         )
+        assert result.is_error
         data = _extract_data(result)
         assert "error" in data
 
@@ -156,7 +161,9 @@ class TestDiscoveryTools:
     async def test_get_module_doc_invalid_fqcn(self, client):
         result = await client.call_tool(
             "get_module_doc", {"module_name": "not-valid"},
+            raise_on_error=False,
         )
+        assert result.is_error
         data = _extract_data(result)
         assert "error" in data
 
@@ -181,7 +188,10 @@ class TestDiscoveryTools:
             assert all(e["source"] == "ansible-core" for e in data)
 
     async def test_search_docs_empty_query(self, client):
-        result = await client.call_tool("search_docs", {"query": ""})
+        result = await client.call_tool(
+            "search_docs", {"query": ""}, raise_on_error=False,
+        )
+        assert result.is_error
         data = _extract_data(result)
         assert "error" in data
 
@@ -541,14 +551,18 @@ class TestSkillTools:
     async def test_get_skill_not_found(self, client):
         result = await client.call_tool(
             "get_skill", {"skill_name": "nonexistent.fake.module"},
+            raise_on_error=False,
         )
+        assert result.is_error
         data = _extract_data(result)
         assert "error" in data
 
     async def test_generate_skill_invalid_fqcn(self, client):
         result = await client.call_tool(
             "generate_skill", {"module_name": "bad"},
+            raise_on_error=False,
         )
+        assert result.is_error
         data = _extract_data(result)
         assert "error" in data
 
@@ -618,7 +632,9 @@ class TestInputValidation:
     async def test_path_traversal_in_fqcn(self, client):
         result = await client.call_tool(
             "get_module_doc", {"module_name": "../../etc.passwd.read"},
+            raise_on_error=False,
         )
+        assert result.is_error
         data = _extract_data(result)
         assert "error" in data
 
@@ -632,7 +648,9 @@ class TestInputValidation:
     async def test_very_long_keyword(self, client):
         result = await client.call_tool(
             "search_modules", {"keyword": "a" * 1000},
+            raise_on_error=False,
         )
+        assert result.is_error
         data = _extract_data(result)
         assert "error" in data
 
