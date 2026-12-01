@@ -62,6 +62,38 @@ def test_junit_summary_reflects_actual_outcome(tmp_path, body, failed, expected)
     assert "advisory, non-gating" in report
 
 
+def _junit_with(passed: int, skipped: int) -> str:
+    cases = "".join('<testcase name="ok"/>' for _ in range(passed))
+    cases += "".join('<testcase name="s"><skipped/></testcase>' for _ in range(skipped))
+    return f"<testsuites><testsuite>{cases}</testsuite></testsuites>"
+
+
+def test_advisory_skip_majority_is_not_clean(tmp_path):
+    """Most live tests skipping means upstream outage, not a pass (#298 review)."""
+    path = tmp_path / "junit.xml"
+    path.write_text(_junit_with(passed=13, skipped=22))
+    report, unsuccessful = summarize(path, advisory=True, outcome="success")
+    assert unsuccessful is True
+    assert "Majority of live tests skipped" in report
+
+
+def test_advisory_minority_skips_still_clean(tmp_path):
+    path = tmp_path / "junit.xml"
+    path.write_text(_junit_with(passed=40, skipped=7))
+    report, unsuccessful = summarize(path, advisory=True, outcome="success")
+    assert unsuccessful is False
+    assert "**PASSED**" in report
+
+
+def test_deterministic_job_not_subject_to_skip_majority_rule(tmp_path):
+    """The rule is advisory-only: deterministic skips are expected."""
+    path = tmp_path / "junit.xml"
+    path.write_text(_junit_with(passed=2, skipped=3))
+    report, unsuccessful = summarize(path, advisory=False, outcome="success")
+    assert unsuccessful is False
+    assert "**PASSED**" in report
+
+
 @pytest.mark.parametrize("content", [None, "not xml"])
 def test_missing_or_malformed_junit_is_not_clean(tmp_path, content):
     path = tmp_path / "junit.xml"

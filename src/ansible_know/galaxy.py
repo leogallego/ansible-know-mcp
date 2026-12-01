@@ -344,6 +344,10 @@ class GalaxyClient:
             n_url = self._base
             data: dict[str, Any] | None = None
             got_auth_error = False
+            # Preserve request-failure provenance for the final error
+            # message — a bare "could not discover" hides whether the
+            # cause was a timeout, DNS, or bad JSON (#298 review).
+            last_request_error: str | None = None
 
             try:
                 resp = await client.get(n_url, **kwargs)
@@ -357,6 +361,7 @@ class GalaxyClient:
                     got_auth_error = True
             except (httpx.RequestError, ValueError) as exc:
                 logger.debug("Discovery probe %s failed: %s", n_url, exc)
+                last_request_error = f"{type(exc).__name__}: {exc}"
 
             if data is None or "available_versions" not in data:
                 if not n_url.rstrip("/").endswith("/api"):
@@ -374,6 +379,7 @@ class GalaxyClient:
                         data = None
                     except (httpx.RequestError, ValueError) as exc:
                         logger.debug("Discovery probe %s failed: %s", n_url, exc)
+                        last_request_error = f"{type(exc).__name__}: {exc}"
                         data = None
 
             server_label = self.server_name or "default"
@@ -386,12 +392,15 @@ class GalaxyClient:
                         f"(HTTP 401/403). "
                         f"Check token/credentials in ansible.cfg."
                     )
-                raise GalaxyError(
+                message = (
                     f"Could not discover Galaxy API root for server "
                     f"'{server_label}' — "
                     f"no 'available_versions' found. "
                     f"Verify the server URL in ansible.cfg."
                 )
+                if last_request_error:
+                    message += f" Last request error: {last_request_error}."
+                raise GalaxyError(message)
 
             versions = data["available_versions"]
             if "v3" not in versions:

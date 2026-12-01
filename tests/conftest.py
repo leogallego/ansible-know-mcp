@@ -476,23 +476,51 @@ def _no_external_dns(request, monkeypatch):
     exempt. Loopback names still resolve so in-process servers on
     127.0.0.1 keep working.
 
-    This is the enforcement half of #295: the pypi.org update check and
-    the galaxy.ansible.com fallback leaked real network calls here
-    without failing, because their error paths swallow connection
-    errors. A DNS attempt now fails loudly instead.
+    Enforcement is two-layered (#298 review):
+
+    1. The resolution attempt is **recorded and aborted** — raising
+       inside ``getaddrinfo`` prevents the actual dial. AnyIO may pass
+       the host as ``bytes``, so both forms are normalized first.
+    2. Because the product's error paths catch broad exceptions and
+       could swallow the in-call AssertionError, the recorded attempts
+       are re-checked in **teardown** — outside the product's exception
+       boundary — so the test cannot pass once a leak happened.
+
+    Known residual limitation (accepted, #298 review finding 8): a test
+    dialing a *numeric IP* directly (no DNS) bypasses this guard. No
+    such path exists in the suite; a full network sandbox is out of
+    scope here.
     """
     if request.node.get_closest_marker("integration"):
+        # Exempt; still yield so the generator contract holds.
+        yield
         return
 
     real_getaddrinfo = socket.getaddrinfo
+    attempts: list[str] = []
 
     def guarded_getaddrinfo(host, *args, **kwargs):
-        if isinstance(host, str) and host.lower() not in _LOOPBACK_HOSTS:
+        # AnyIO passes encoded bytes hosts — normalize before checking.
+        if isinstance(host, (bytes, bytearray)):
+            name = bytes(host).decode("ascii", errors="replace")
+        else:
+            name = host
+        if isinstance(name, str) and name.lower() not in _LOOPBACK_HOSTS:
+            attempts.append(name)
             raise AssertionError(
-                f"unit test resolved external host {host!r} — the unit "
+                f"unit test resolved external host {name!r} — the unit "
                 "suite must not touch the network (#295). Mock the HTTP "
                 "seam instead."
             )
         return real_getaddrinfo(host, *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", guarded_getaddrinfo)
+    yield
+
+    if attempts:
+        pytest.fail(
+            f"unit test resolved external host(s) {sorted(set(attempts))!r} "
+            "— the unit suite must not touch the network (#295). Mock "
+            "the HTTP seam instead.",
+            pytrace=False,
+        )

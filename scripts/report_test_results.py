@@ -45,9 +45,20 @@ def summarize(path: Path, *, advisory: bool = False, outcome: str = "unknown") -
             else:
                 inconsistent |= actual != expected
     unsuccessful = failed > 0 or passed == 0 or outcome != "success" or inconsistent
+    # Advisory only (#298 review): validation/error tests can pass
+    # without any successful upstream operation, so a run where most
+    # live tests were skipped is an outage signal, not a clean result.
+    majority_skipped = advisory and skipped > passed
+    if majority_skipped:
+        unsuccessful = True
     status = "FAILED / NOT VERIFIED" if unsuccessful else "PASSED"
     report = f"## {label}\n\n**{status}** — {passed} passed, {failed} failed/errors, {skipped} skipped.\n"
     report += f"\nExecution outcome: {outcome}. JUnit totals consistent: {not inconsistent}.\n"
+    if majority_skipped:
+        report += (
+            "\nMajority of live tests skipped — likely an upstream "
+            "outage; treated as not verified.\n"
+        )
     if advisory:
         report += "\nAdvisory failures do not block merging, but are not a clean test result.\n"
     return report, unsuccessful

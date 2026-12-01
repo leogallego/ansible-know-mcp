@@ -1718,6 +1718,7 @@ class TestCheckPypiVersion:
         assert result["latest"] == "99.0.0"
         assert result["outdated"] is True
         assert "upgrade_command" in result
+        mock_client.get.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_returns_not_outdated_when_current(self, monkeypatch):
@@ -1735,16 +1736,22 @@ class TestCheckPypiVersion:
         result = await _check_pypi_version(mock_client)
         assert result is not None
         assert result["outdated"] is False
+        mock_client.get.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_returns_none_on_network_error(self):
+    async def test_returns_none_on_network_error(self, monkeypatch):
         from ansible_know.server import _check_pypi_version
 
+        # Must actually exercise the fetch: without delenv, the conftest
+        # default makes this return before the client is awaited
+        # (#298 review).
+        monkeypatch.delenv("ANSIBLE_KNOW_SKIP_UPDATE_CHECK", raising=False)
         mock_client = AsyncMock()
         mock_client.get.side_effect = httpx.ConnectError("no network")
 
         result = await _check_pypi_version(mock_client)
         assert result is None
+        mock_client.get.assert_awaited_once()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("value", ["1", "true", "yes"])
