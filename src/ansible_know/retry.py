@@ -15,6 +15,9 @@ import math
 
 import httpx
 
+from ansible_know.config import USER_AGENT
+from ansible_know.errors import AnsibleKnowError
+
 MAX_RETRY_ATTEMPTS = 3
 RETRY_BACKOFF_BASE = 2.0
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
@@ -67,9 +70,6 @@ async def get_with_retries(
     ``client`` is reused across attempts — callers should pass a shared
     client rather than creating one per call (#118).
     """
-    from ansible_know.config import USER_AGENT
-    from ansible_know.errors import AnsibleKnowError
-
     last_error: str = ""
     for attempt in range(MAX_RETRY_ATTEMPTS):
         try:

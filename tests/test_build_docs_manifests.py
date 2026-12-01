@@ -109,9 +109,14 @@ class TestWriteManifests:
         manifests = {
             "ansible": _manifest(5),
             "lint": _manifest(7),
+            "navigator": _manifest(3),
+            "builder": _manifest(2),
+            "creator": _manifest(4),
+            "molecule": _manifest(6),
         }
         build_mod.write_manifests(manifests, tmp_path)
         for key, name in build_mod.PROJECT_MANIFEST_NAMES.items():
-            if key in manifests:
-                written = json.loads((tmp_path / name).read_text())
-                assert len(written["files"]) == manifests[key]["files"].__len__()
+            written = json.loads((tmp_path / name).read_text())
+            assert len(written["files"]) == len(manifests[key]["files"]), (
+                f"{key} must be written under {name}"
+            )

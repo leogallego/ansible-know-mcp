@@ -24,6 +24,7 @@ from ansible_know.config import (
 )
 from ansible_know.docs import fetch_rtd_markdown
 from ansible_know.errors import AnsibleKnowError
+from ansible_know.retry import get_with_retries
 
 logger = logging.getLogger("ansible_know.builder")
 
@@ -68,8 +69,6 @@ async def fetch_objects_inv(
     """
     import sphobjinv as soi
 
-    from ansible_know.retry import get_with_retries
-
     owned_client = client is None
     if owned_client:
         client = httpx.AsyncClient(
@@ -107,8 +106,6 @@ async def fetch_sitemap_urls(
     Same bounded-retry semantics as fetch_objects_inv (#284).
     """
     import defusedxml.ElementTree as ET
-
-    from ansible_know.retry import get_with_retries
 
     owned_client = client is None
     if owned_client:
