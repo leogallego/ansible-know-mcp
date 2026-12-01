@@ -243,21 +243,25 @@ class TestFetchDoc:
             "fetch_doc",
             {"url": "https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_intro.html",
              "max_tokens": 1},
+            raise_on_error=False,
         )
+        assert result.is_error
         data = _extract_data(result)
         assert "error" in data
 
     async def test_fetch_doc_rejects_non_ansible_url(self, client):
         result = await client.call_tool(
-            "fetch_doc", {"url": "https://evil.com/page"},
+            "fetch_doc", {"url": "https://evil.com/page"}, raise_on_error=False,
         )
+        assert result.is_error
         data = _extract_data(result)
         assert "error" in data
 
     async def test_fetch_doc_rejects_bare_domain(self, client):
         result = await client.call_tool(
-            "fetch_doc", {"url": "https://docs.ansible.com/"},
+            "fetch_doc", {"url": "https://docs.ansible.com/"}, raise_on_error=False,
         )
+        assert result.is_error
         data = _extract_data(result)
         assert "error" in data
 
@@ -386,7 +390,10 @@ class TestGalaxyTools:
         assert data["count"] >= 0
 
     async def test_search_collections_empty_query(self, client):
-        result = await client.call_tool("search_collections", {"query": ""})
+        result = await client.call_tool(
+            "search_collections", {"query": ""}, raise_on_error=False,
+        )
+        assert result.is_error
         data = _extract_data(result)
         assert "error" in data
 
@@ -416,7 +423,9 @@ class TestGalaxyTools:
         result = await client.call_tool(
             "ensure_collection",
             {"collection_namespace": "bad"},
+            raise_on_error=False,
         )
+        assert result.is_error
         data = _extract_data(result)
         assert "error" in data
 
@@ -457,7 +466,9 @@ class TestGalaxyTools:
         result = await client.call_tool(
             "get_collection_manifest",
             {"collection_namespace": "nonexistent.collection123"},
+            raise_on_error=False,
         )
+        assert result.is_error
         data = _extract_data(result)
         assert "error" in data
 
@@ -482,15 +493,19 @@ class TestRoleTools:
         result = await client.call_tool(
             "get_role_doc",
             {"role_name": "nonexistent.collection123.fake_role"},
+            raise_on_error=False,
         )
+        # doc_source: "unavailable" is a total failure — flagged on the wire.
+        assert result.is_error
         data = _extract_data(result)
         assert data["doc_source"] == "unavailable"
         assert data["content_type"] == "role"
 
     async def test_get_role_doc_invalid_fqcn(self, client):
         result = await client.call_tool(
-            "get_role_doc", {"role_name": "bad-name"},
+            "get_role_doc", {"role_name": "bad-name"}, raise_on_error=False,
         )
+        assert result.is_error
         data = _extract_data(result)
         assert "error" in data
 
@@ -515,8 +530,9 @@ class TestRoleTools:
 
     async def test_generate_role_skill_invalid_fqcn(self, client):
         result = await client.call_tool(
-            "generate_role_skill", {"role_name": "bad"},
+            "generate_role_skill", {"role_name": "bad"}, raise_on_error=False,
         )
+        assert result.is_error
         data = _extract_data(result)
         assert "error" in data
 
@@ -670,21 +686,23 @@ class TestErrorMessages:
         result = await client.call_tool(
             "get_module_doc",
             {"module_name": "nonexistent.collection99.fake_module"},
+            raise_on_error=False,
         )
+        assert result.is_error
         data = _extract_data(result)
-        if "error" in data:
-            assert "/home/" not in data["error"]
-            assert "/tmp/" not in data["error"]
+        assert "/home/" not in data["error"]
+        assert "/tmp/" not in data["error"]
 
     async def test_role_not_found_no_path_leak(self, client):
         result = await client.call_tool(
             "get_role_doc",
             {"role_name": "nonexistent.collection99.fake_role"},
+            raise_on_error=False,
         )
+        assert result.is_error
         data = _extract_data(result)
-        if "error" in data:
-            assert "/home/" not in data["error"]
-            assert "/tmp/" not in data["error"]
+        assert "/home/" not in data["error"]
+        assert "/tmp/" not in data["error"]
 
 
 def _extract_data(result):
