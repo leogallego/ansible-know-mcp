@@ -307,6 +307,19 @@ class TestGalaxyErrorExtraction:
         message = _extract_galaxy_error(stderr)
         assert message == stderr.strip()
 
+    def test_empty_stderr_falls_back_to_context(self):
+        # ansible-galaxy may exit non-zero without writing to stderr; the
+        # client-facing message must never be empty (review Finding 1).
+        message = _extract_galaxy_error("")
+        assert message
+        assert "collection install" in message
+
+    @pytest.mark.parametrize("stderr", ["", "\n", "   \n\t\n", "\n\n"])
+    def test_blank_stderr_never_yields_empty_message(self, stderr):
+        message = _extract_galaxy_error(stderr)
+        assert message.strip()
+        assert "failed with no error output" in message
+
     def test_ensure_collection_error_is_actionable(self, mgr, caplog):
         """Full #278 repro: ensure_collection raises a single-cause error."""
         with patch(

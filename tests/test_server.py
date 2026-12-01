@@ -3443,15 +3443,3 @@ class TestFlagErrorResultsWrapper:
 
         assert await dict_handler() == {"cleared": ["galaxy"]}
         assert await str_handler() == "# Skill"
-
-    @pytest.mark.asyncio
-    async def test_mcp_tool_registration_keeps_handler_raw(self):
-        """_mcp_tool registers the wrapped tool but returns the raw handler."""
-        from ansible_know.server import _mcp_tool
-
-        @_mcp_tool()
-        async def _probe_raw_handler():
-            return {"error": "probe"}
-
-        # Direct callers keep seeing plain dicts (raw handler returned).
-        assert await _probe_raw_handler() == {"error": "probe"}

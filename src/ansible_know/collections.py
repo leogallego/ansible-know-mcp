@@ -28,7 +28,7 @@ logger = logging.getLogger("ansible_know")
 _VERSION_PARSE_RE = re.compile(r"(\S+\.\S+):(\d+\.\d+\.\d+\S*)")
 
 
-def _extract_galaxy_error(stderr: str) -> str:
+def _extract_galaxy_error(stderr: str, context: str = "collection install") -> str:
     """Extract the actionable error message from ansible-galaxy stderr.
 
     The client-facing message leads with the ``[ERROR]`` / ``ERROR!`` lines
@@ -40,7 +40,9 @@ def _extract_galaxy_error(stderr: str) -> str:
     calls.
 
     Falls back to the non-warning lines, then to the full sanitized stderr,
-    so no failure ever produces an empty message.
+    and finally to a generic non-empty message carrying ``context`` — no
+    failure ever produces an empty client-facing message (e.g. when
+    ansible-galaxy exits non-zero without writing to stderr).
     """
     lines = stderr.splitlines()
     kept: list[str] = []
@@ -67,8 +69,10 @@ def _extract_galaxy_error(stderr: str) -> str:
         kept = [
             line for line in lines if not line.strip().startswith("[WARNING]")
         ]
-    message = "\n".join(kept).strip()
-    return sanitize_error(message or stderr.strip())
+    message = sanitize_error("\n".join(kept).strip() or stderr.strip())
+    return message or (
+        f"ansible-galaxy {context} failed with no error output."
+    )
 
 
 def _find_ansible_galaxy() -> str:
@@ -193,7 +197,11 @@ class CollectionManager:
                         sanitize_error(result.stderr.strip()),
                     )
                     raise CollectionInstallError(
-                        _extract_galaxy_error(result.stderr)
+                        _extract_galaxy_error(
+                            result.stderr,
+                            context=f"install of {collection_fqcn} "
+                            f"(exit code {result.returncode})",
+                        )
                     )
 
             installed_version = _parse_version(result.stdout, collection_fqcn, tmpdir)

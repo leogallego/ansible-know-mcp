@@ -450,6 +450,13 @@ combined with wire-level error signaling:
   `error` key. Examples: `generate_collection_skills` (per-item
   `succeeded`/`failed`/`total` counts) and multi-type `search_plugins` (only
   returns `{"error": ...}` when *all* plugin types fail).
+- **Client compatibility note**: with `raise_on_error` at its default, the
+  fastmcp/mcp SDK clients raise `ToolError` on an `isError: true` result and
+  `result.data` is `None` for error results. To inspect the structured error
+  payload, call the tool with `raise_on_error=False` and read
+  `result.structured_content`. Raw MCP clients and HTTP consumers are
+  unaffected: the JSON-RPC response body is the same as before, plus the
+  `isError` flag.
 
 #### Exception classification (#195)
 

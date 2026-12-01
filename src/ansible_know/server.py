@@ -1594,7 +1594,7 @@ async def generate_collection_skills(
                 output_dir = base_dir / collection_dir_name / skills.fqcn_to_skill_name(module_name)
                 await run_in_executor(skills.write_module_skill_package, output_dir, metadata)
                 succeeded += 1
-            except AnsibleDocError as exc:
+            except (AnsibleDocError, OSError) as exc:
                 logger.warning("Module skill generation failed for %s: %s", module_name, exc)
                 failed += 1
             except Exception:
@@ -1611,7 +1611,7 @@ async def generate_collection_skills(
                 output_dir = base_dir / collection_dir_name / skills.fqcn_to_skill_name(module_fqcn)
                 await run_in_executor(skills.write_module_skill_package, output_dir, module_meta)
                 succeeded += 1
-            except AnsibleDocError as exc:
+            except (AnsibleDocError, OSError) as exc:
                 logger.warning("Module skill generation failed for %s: %s", module_fqcn, exc)
                 failed += 1
             except Exception:
@@ -1655,7 +1655,7 @@ async def generate_collection_skills(
                     skills.write_role_skill_package, output_dir, role_meta,
                 )
                 succeeded += 1
-            except AnsibleDocError as exc:
+            except (AnsibleDocError, OSError) as exc:
                 logger.warning("Role skill generation failed for %s: %s", role_fqcn, exc)
                 failed += 1
             except Exception:
@@ -1706,7 +1706,7 @@ async def generate_collection_skills(
                         skills.write_plugin_skill_package, output_dir, meta,
                     )
                     succeeded += 1
-                except AnsibleDocError as exc:
+                except (AnsibleDocError, OSError) as exc:
                     logger.warning("Plugin skill generation failed for %s: %s", pfqcn, exc)
                     failed += 1
                 except Exception:
