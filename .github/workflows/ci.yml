@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: Set up Python ${{ matrix.python-version }}
         run: uv python install ${{ matrix.python-version }}
@@ -36,12 +36,16 @@ jobs:
   integration:
     runs-on: ubuntu-latest
     needs: test
+    timeout-minutes: 10
+    env:
+      ANSIBLE_KNOW_SKIP_UPDATE_CHECK: "1"
+      ANSIBLE_KNOW_NO_DISK_CACHE: "1"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: Set up Python 3.13
         run: uv python install 3.13
@@ -52,9 +56,61 @@ jobs:
       - name: Install ansible-core
         run: uv pip install ansible-core
 
-      - name: Run ansible-doc integration tests
-        run: uv run pytest tests/integration/test_ansible_doc.py -v --run-integration
+      - name: Run deterministic ansible-doc and MCP integration tests
+        id: deterministic
+        run: >-
+          uv run pytest tests/integration/test_ansible_doc.py tests/integration/test_mcp_e2e.py
+          tests/integration/test_handle_http_e2e.py
+          -v --run-integration -m 'not network' --junitxml=test-results/integration.xml
 
-      - name: Run network integration tests (Galaxy API + e2e)
-        continue-on-error: true
-        run: uv run pytest tests/integration/test_galaxy_api.py tests/integration/test_mcp_e2e.py -v --run-integration
+      - name: Summarize deterministic results
+        if: always()
+        run: python scripts/report_test_results.py test-results/integration.xml --outcome '${{ steps.deterministic.outcome }}'
+
+      - name: Save deterministic test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deterministic-integration-results
+          path: test-results/integration.xml
+          retention-days: 7
+          if-no-files-found: warn
+
+  network:
+    name: network (advisory)
+    runs-on: ubuntu-latest
+    needs: integration
+    continue-on-error: true
+    timeout-minutes: 15
+    env:
+      ANSIBLE_KNOW_SKIP_UPDATE_CHECK: "1"
+      ANSIBLE_KNOW_NO_DISK_CACHE: "1"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Set up Python 3.13
+        run: uv python install 3.13
+      - name: Install dependencies
+        run: uv sync --extra dev
+      - name: Install ansible-core
+        run: uv pip install ansible-core
+      - name: Run live-network integration tests
+        id: live
+        run: >-
+          uv run pytest tests/integration/test_galaxy_api.py tests/integration/test_mcp_e2e.py
+          -v --run-integration -m network --junitxml=test-results/network.xml
+      - name: Summarize advisory results
+        if: always()
+        run: >-
+          python scripts/report_test_results.py test-results/network.xml
+          --advisory --outcome '${{ steps.live.outcome }}'
+      - name: Save advisory test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: advisory-network-results
+          path: test-results/network.xml
+          retention-days: 7
+          if-no-files-found: warn

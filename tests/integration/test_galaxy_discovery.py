@@ -10,6 +10,8 @@ import pytest
 
 from ansible_know.galaxy import GalaxyClient
 
+pytestmark = pytest.mark.network
+
 
 @pytest.mark.integration
 class TestPublicGalaxyDiscovery:

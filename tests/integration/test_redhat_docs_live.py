@@ -17,7 +17,7 @@ from ansible_know.docs import search_docs
 from ansible_know.errors import AnsibleKnowError
 from ansible_know.redhat_docs import RedHatDocsClient, fetch_redhat_doc
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.network]
 
 
 class TestRedHatDocsClientLive:

@@ -645,6 +645,8 @@ def parse_rtd_markdown_response(
         tokens = 0
 
     content, title = clean_rtd_markdown(resp.text)
+    if tokens <= 0:
+        tokens = max(1, estimate_tokens(content)) if content else 0
     return content, title, tokens
 
 
@@ -685,8 +687,8 @@ async def fetch_doc_content(
     Args:
         url: Full docs.ansible.com URL (caller must validate first).
         max_tokens: If set, raise when page exceeds this token count.
-            Primary path uses Cloudflare ``x-markdown-tokens``; Embed
-            fallback estimates ``len(content) // 4`` (no token header).
+            Uses a positive Cloudflare ``x-markdown-tokens`` count when
+            available; otherwise estimates from the full cleaned content.
         http_client: Optional shared httpx client.
 
     Returns:
@@ -698,8 +700,14 @@ async def fetch_doc_content(
             size/token limit, or redirect to unexpected domain.
     """
     cached = _page_cache.get(url)
-    if cached is not None:
-        if max_tokens is not None and cached.get("tokens", 0) > max_tokens:
+    cached_tokens = cached.get("tokens") if cached is not None else None
+    # Old entries may contain truncated content and no usable original count.
+    # Re-fetch instead of estimating the truncated body or mutating shared data.
+    if (
+        cached is not None and isinstance(cached_tokens, int)
+        and not isinstance(cached_tokens, bool) and cached_tokens > 0
+    ):
+        if max_tokens is not None and cached_tokens > max_tokens:
             raise AnsibleKnowError(
                 f"Page has {cached['tokens']} tokens (max_tokens={max_tokens}). "
                 f"Fetch without max_tokens or increase the limit."

@@ -11,6 +11,7 @@ import logging
 import re
 import threading
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -229,12 +230,8 @@ class GalaxyClient:
             raise GalaxyError(
                 "Cannot exchange SSO token without auth_url"
             )
-        if not self._auth_url.startswith("https://"):
-            logger.warning(
-                "auth_url for server '%s' is not HTTPS — "
-                "credentials may be sent in cleartext",
-                self.server_name or "default",
-            )
+        if urlparse(self._auth_url).scheme != "https":
+            raise GalaxyError("SSO auth_url must use HTTPS; refusing to send credentials")
 
         async with self._token_lock:
             if self._access_token is not None:
@@ -250,6 +247,7 @@ class GalaxyClient:
                         "refresh_token": self._token,
                     },
                     timeout=TIMEOUT_FAST,
+                    follow_redirects=False,
                 )
                 resp.raise_for_status()
                 token = resp.json().get("access_token")

@@ -9,7 +9,7 @@ import pytest
 from ansible_know.errors import GalaxyError
 from ansible_know.galaxy import GalaxyClient, clear_cache
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.network]
 
 
 @pytest.fixture(autouse=True)

@@ -159,6 +159,9 @@ def load_cached_manifest(
 ) -> ManifestResult | None:
     """Load a cached MANIFEST.json if it exists and is still valid.
 
+    Retained for consumers of explicitly generated manifests. Read-only server
+    inspection deliberately does not call this shared project-cache helper.
+
     When installed_version is provided, the cache is invalidated if the
     stored collection_version doesn't match.
 

@@ -667,6 +667,60 @@ class TestFetchDocPageCache:
         assert result1 == result2
         assert mock_client.get.call_count == 1
 
+    @pytest.mark.parametrize("header", [None, "", "unknown", "0", "-12"])
+    async def test_unusable_token_header_enforces_budget(self, header):
+        response = _make_ok_response(text="# Page\n\n" + "content " * 100)
+        if header is None:
+            response.headers.pop("x-markdown-tokens")
+        else:
+            response.headers["x-markdown-tokens"] = header
+        client = AsyncMock()
+        client.get.return_value = response
+
+        with pytest.raises(AnsibleKnowError, match="max_tokens=1"):
+            await fetch_doc_content(str(response.url), max_tokens=1, http_client=client)
+
+    async def test_estimated_budget_applies_to_cached_result(self):
+        response = _make_ok_response(text="# Page\n\n" + "content " * 100, tokens=0)
+        client = AsyncMock()
+        client.get.return_value = response
+        url = str(response.url)
+        result = await fetch_doc_content(url, http_client=client)
+
+        assert result["tokens"] > 1
+        assert await fetch_doc_content(url, max_tokens=result["tokens"], http_client=client) == result
+        with pytest.raises(AnsibleKnowError, match="max_tokens=1"):
+            await fetch_doc_content(url, max_tokens=1, http_client=client)
+        client.get.assert_awaited_once()
+
+    @pytest.mark.parametrize("tokens", [None, 0, -1, "unknown", True])
+    async def test_legacy_cache_with_unusable_count_is_refetched(self, tokens):
+        url = "https://docs.ansible.com/projects/ansible/latest/guide.html"
+        legacy = {"content": "# Old truncated page", "title": "Page", "tokens": tokens, "source_url": url}
+        docs_mod._page_cache.put(url, legacy)
+        response = _make_ok_response(text="# Full page\n\n" + "content " * 100, tokens=0)
+        client = AsyncMock()
+        client.get.return_value = response
+
+        with pytest.raises(AnsibleKnowError, match="max_tokens=1"):
+            await fetch_doc_content(url, max_tokens=1, http_client=client)
+        client.get.assert_awaited_once()
+        assert legacy["tokens"] == tokens
+
+    async def test_estimate_is_computed_before_truncation(self):
+        response = _make_ok_response(text="# Page\n\n" + "content " * 100, tokens=0)
+        client = AsyncMock()
+        client.get.return_value = response
+
+        with patch("ansible_know.docs.truncate_response", return_value="short"):
+            with pytest.raises(AnsibleKnowError, match="max_tokens=1"):
+                await fetch_doc_content(str(response.url), max_tokens=1, http_client=client)
+
+    @pytest.mark.parametrize(("text", "expected"), [("x", 1), ("", 0)])
+    def test_fallback_count_for_tiny_or_empty_content(self, text, expected):
+        response = _make_ok_response(text=text, tokens=0)
+        assert docs_mod.parse_rtd_markdown_response(response)[2] == expected
+
     @pytest.mark.asyncio
     async def test_max_tokens_checked_on_cached_result(self):
         from ansible_know.errors import AnsibleKnowError

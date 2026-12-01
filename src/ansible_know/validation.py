@@ -220,7 +220,7 @@ def validate_tags(tags: str) -> None:
 def validate_install_path(path_str: str) -> Path:
     resolved = Path(path_str).resolve()
     for prefix in _SENSITIVE_PREFIXES:
-        if str(resolved).startswith(prefix):
+        if resolved.is_relative_to(Path(prefix).resolve()):
             raise ValidationError(
                 "Install path not allowed: cannot write to system directories."
             )

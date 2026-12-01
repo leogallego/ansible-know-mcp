@@ -687,8 +687,7 @@ class TestNamespaceValidation:
     async def test_accepts_valid_namespace(self, mock_ansible_doc):
         mock_ansible_doc.return_value = json.dumps({})
         from ansible_know.server import get_collection_manifest
-        with patch("ansible_know.collection_manifest.load_cached_manifest", return_value=None):
-            result = await get_collection_manifest("ansible.builtin")
+        result = await get_collection_manifest("ansible.builtin")
         assert "error" in result  # empty collection, but validation passed
 
 
@@ -1462,7 +1461,7 @@ class TestResourceFunctions:
         result = await resource_skill_content("../../etc/passwd")
         assert "invalid" in result.lower() or "expected" in result.lower()
 
-    def test_resource_installed_collections_empty(self):
+    async def test_resource_installed_collections_empty(self):
         import ansible_know.server as srv
         from ansible_know.collections import CollectionManager
         from ansible_know.state import SessionManager, SharedState
@@ -1472,23 +1471,44 @@ class TestResourceFunctions:
         old = srv._session_manager
         try:
             srv._session_manager = sessions
-            result = json.loads(srv.resource_installed_collections())
+            result = json.loads(await srv.resource_installed_collections())
         finally:
             srv._session_manager = old
         assert result == {}
+        assert sessions.session_count == 0
 
-    def test_resource_installed_collections_with_data(self):
+    async def test_resource_installed_collections_with_data(self, monkeypatch):
+        import ansible_know.server as srv
+        from ansible_know.collections import CollectionManager
+        from ansible_know.state import DEFAULT_HANDLE, SessionManager, SharedState
+
+        sessions = SessionManager(SharedState(), collection_factory=CollectionManager)
+        local = await sessions.get_or_create(DEFAULT_HANDLE)
+        local.collection_manager._installed["netbox.netbox"] = "4.1.0"
+        remote = await sessions.get_or_create("a" * 32)
+        remote.collection_manager._installed["private.collection"] = "5.0.0"
+        monkeypatch.setattr(srv, "_session_manager", sessions)
+        _patch_local(monkeypatch, True)
+
+        assert json.loads(await srv.resource_installed_collections()) == {"netbox.netbox": "4.1.0"}
+
+    async def test_resource_installed_collections_remote_is_guarded(self, monkeypatch):
         import ansible_know.server as srv
 
-        mock_manager = MagicMock()
-        mock_manager.all_installed_collections = {"netbox.netbox": "4.1.0", "ansible.utils": "5.0.0"}
-        old = srv._session_manager
-        try:
-            srv._session_manager = mock_manager
-            result = json.loads(srv.resource_installed_collections())
-        finally:
-            srv._session_manager = old
-        assert result == {"netbox.netbox": "4.1.0", "ansible.utils": "5.0.0"}
+        sessions = MagicMock()
+        sessions.all_installed_collections = {"private.collection": "1.0"}
+        sessions.get_existing = AsyncMock()
+        monkeypatch.setattr(srv, "_session_manager", sessions)
+        _patch_local(monkeypatch, False)
+
+        assert json.loads(await srv.resource_installed_collections()) == {}
+        sessions.get_existing.assert_not_awaited()
+
+    async def test_resource_installed_collections_without_lifespan(self, monkeypatch):
+        import ansible_know.server as srv
+
+        monkeypatch.setattr(srv, "_session_manager", None)
+        assert json.loads(await srv.resource_installed_collections()) == {}
 
     def test_resource_doc_sources(self):
         from ansible_know.server import resource_doc_sources
@@ -2389,6 +2409,37 @@ class TestGenerateRoleSkillTool:
 
 
 class TestGetCollectionManifestWithRoles:
+    @pytest.mark.parametrize("existing_manifest", [False, True])
+    async def test_manifest_inspection_never_reads_or_writes_project_cache(
+        self, mock_ansible_doc, tmp_path, monkeypatch, existing_manifest,
+    ):
+        from ansible_know.server import get_collection_manifest
+
+        monkeypatch.setattr("ansible_know.config.SKILLS_DIR", tmp_path)
+        monkeypatch.setattr("ansible_know.collection_manifest.SKILLS_DIR", tmp_path)
+        if existing_manifest:
+            folder = tmp_path / "ansible-builtin"
+            folder.mkdir()
+            (folder / "MANIFEST.json").write_text(json.dumps({"collection": "unrelated.private", "module_count": 99}))
+        before = {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+        def docs(*args, **kwargs):
+            if "-t" in args and "role" in args:
+                return "{}"
+            if "--list" in args:
+                return json.dumps(SAMPLE_MODULE_LIST)
+            return json.dumps(sample_batch_module_docs())
+
+        mock_ansible_doc.side_effect = docs
+        with patch("ansible_know.collection_manifest.write_manifest") as write:
+            result = await get_collection_manifest("ansible.builtin")
+        assert "error" not in result
+        assert result["collection"] == "ansible.builtin"
+        assert result["module_count"] == 4
+        write.assert_not_called()
+        after = {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+        assert after == before
+
     @pytest.mark.asyncio
     async def test_manifest_includes_roles(self, mock_ansible_doc):
         call_count = 0
@@ -2404,9 +2455,8 @@ class TestGetCollectionManifestWithRoles:
 
         mock_ansible_doc.side_effect = side_effect
 
-        with patch("ansible_know.collection_manifest.load_cached_manifest", return_value=None):
-            from ansible_know.server import get_collection_manifest
-            result = await get_collection_manifest("fedora.linux_system_roles")
+        from ansible_know.server import get_collection_manifest
+        result = await get_collection_manifest("fedora.linux_system_roles")
 
         assert "roles" in result
         assert "role_count" in result
@@ -2424,9 +2474,8 @@ class TestGetCollectionManifestWithRoles:
 
         mock_ansible_doc.side_effect = side_effect
 
-        with patch("ansible_know.collection_manifest.load_cached_manifest", return_value=None):
-            from ansible_know.server import get_collection_manifest
-            result = await get_collection_manifest("ansible.builtin")
+        from ansible_know.server import get_collection_manifest
+        result = await get_collection_manifest("ansible.builtin")
 
         assert "error" not in result
         assert result["module_count"] == 4
@@ -2809,15 +2858,51 @@ def test_is_local_request_local_when_no_http_request(monkeypatch):
     assert _is_local_request(None) is True
 
 
-def test_is_local_request_fail_closed_on_unexpected_error(monkeypatch):
-    # C (finding #1): any non-RuntimeError must fail closed to remote.
+@pytest.mark.parametrize("error", [
+    ValueError("unexpected"),
+    RuntimeError("unexpected middleware failure"),
+    RuntimeError(""),
+    RuntimeError("No active HTTP request found"),
+    RuntimeError("No active HTTP request found.\n"),
+])
+def test_is_local_request_fail_closed_on_unexpected_error(monkeypatch, error):
+    # Only the exact documented absence signal is proven local.
     from ansible_know.server import _is_local_request
 
     def _raise_value():
-        raise ValueError("unexpected")
+        raise error
 
     monkeypatch.setattr("fastmcp.server.dependencies.get_http_request", _raise_value)
     assert _is_local_request(None) is False
+
+
+@pytest.mark.parametrize("handle", [None, "default"])
+def test_unexpected_transport_runtime_error_cannot_resolve_default(monkeypatch, handle):
+    from ansible_know.errors import MissingHandleError
+    from ansible_know.server import _resolve_handle
+
+    with patch(
+        "fastmcp.server.dependencies.get_http_request",
+        side_effect=RuntimeError("unexpected middleware failure"),
+    ):
+        with pytest.raises(MissingHandleError):
+            _resolve_handle(None, handle, mint_if_missing=False)
+
+
+async def test_unexpected_transport_runtime_error_cannot_read_default_collections(monkeypatch):
+    import ansible_know.server as srv
+
+    manager = MagicMock()
+    state = MagicMock()
+    state.collection_manager.list_installed.return_value = {"private.collection": "1.0"}
+    manager.get_existing = AsyncMock(return_value=state)
+    monkeypatch.setattr(srv, "_session_manager", manager)
+    with patch(
+        "fastmcp.server.dependencies.get_http_request",
+        side_effect=RuntimeError("unexpected middleware failure"),
+    ):
+        assert json.loads(await srv.resource_installed_collections()) == {}
+    manager.get_existing.assert_not_awaited()
 
 
 def test_is_local_request_remote_when_request_in_scope(monkeypatch):
