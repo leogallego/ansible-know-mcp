@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Guard `galaxy://installed` on HTTP and limit local reads to the existing
   default workspace, preventing cross-client collection disclosure (#263).
+- Treat unexpected transport `RuntimeError`s as untrusted; only FastMCP's
+  exact documented no-request signal can select the local workspace (#263).
 - Require HTTPS and reject redirects during SSO token exchange in both
   Galaxy clients, including when certificate verification is disabled (#233).
 - Canonicalize protected install-directory roots before containment checks,
@@ -22,8 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Enforce documentation token budgets without usable provider token counts;
   re-fetch legacy cache entries whose original size is unknown (#282).
-- Normalize RTD heading permalink variants without stripping prose links or
-  modifying fenced examples (#283).
+- Normalize RTD heading permalink variants, including 1–3-space-indented
+  headings, without stripping prose links or reclassifying fenced/indented
+  examples as titles; preserve code indentation across repeated cleanup (#283).
 - Keep collection-manifest inspection read-only and independent of shared
   project manifest caches; explicit skill generation still persists artifacts
   (#275).
@@ -32,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Separate required deterministic integration from explicitly advisory live
   network checks, with JUnit summaries/artifacts and stronger assertions (#281).
+- Guard unexpected deterministic-test subprocesses before spawning, and validate
+  aggregate JUnit totals alongside individual suites (#281).
 - Refresh SHA-pinned setup-uv (10.4.0), setup-python (7.1.0), and deploy-pages
   (5.0.1) actions (related to #272, #259, #252).
 

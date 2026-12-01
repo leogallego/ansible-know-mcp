@@ -223,3 +223,42 @@ reports blocked process attempts even if the HTTP assertion also fails.
 Add handle-resolution coverage for F1 and correct the stale server-call table
 for F2. JUnit aggregate validation compares each container to descendant cases,
 not overlapping sums of nested containers.
+
+Remediation commits and results:
+
+- F1: `5c8008b`, seven failing regressions reproduced before the fix.
+- F2: `8a95ac6`, obsolete mocks removed, contract table corrected, public
+  helper compatibility retained; no API-removal follow-up is required.
+- F3: `1a476bb`, 25 failing regression cases reproduced before the fix,
+  including code-aware title selection and repeated-cleanup preservation.
+- F4: `a741dc1`, six failing subprocess regressions reproduced before the
+  guard; explicit override, absent-executable, mixed-violation and live-path
+  coverage also passes.
+- JUnit aggregate checks: `1e732b7`, six aggregate-only regressions reproduced
+  before the fix, plus valid nested-report coverage.
+- Full local tests on Python 3.10 and 3.13: each **1330 passed, 88 skipped**.
+- Deterministic integration: **38 passed, 1 skipped, 25 deselected**; the known
+  #268 warning remains separate. Ruff (including all scripts) and diff checks
+  are clean. Independent remediation review and hosted final-head CI results
+  are recorded on PR #286.
+
+The fixes above are included in this PR, not deferred. Intentional boundaries:
+retain public helpers rather than remove APIs without deprecation, and use
+current-call-site test guards rather than build a cross-platform OS sandbox.
+Neither boundary leaves a demonstrated production defect unfixed.
+
+Independent remediation review follow-ups are complete:
+
+- `4f4b591` makes executable-identity rejection tests independent of whether
+  ansible-core is installed. The ansible-free Python 3.10 environment passes
+  all guard tests; targeted re-review is clean.
+- `0337692` handles the two additional F3 preservation warnings: DOCTYPE text
+  inside code and mixed space/tab code indentation. All six new regression
+  probes failed before the fix and pass afterward; targeted re-review and
+  architecture verdict are clean.
+- CI/report regression tests: **42 passed**. Local live fetch smoke tests:
+  **6 passed**, with TLS verification enabled and the installed CA bundle.
+- No verified defect from this review remains deferred. Hosted CI must run on
+  the updated PR head; the old 2349f28 CI result is historical, not approval
+  for the new commits. Human verification and explicit authorization are still
+  required before any merge or release.
