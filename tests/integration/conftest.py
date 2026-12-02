@@ -19,13 +19,20 @@ Policy (tightened per the two #298 reviews):
   any *other* httpx transport/timeout error (``PoolTimeout``,
   ``ConnectError``, ``ReadError``, …), the test fails even when a
   wrapper message contains timeout text — the product translates all
-  transport errors to "Galaxy connection timed out", so wrapper text
-  alone cannot be trusted (2nd review, finding 4).
+  ``TimeoutException``\ s to "Galaxy connection timed out" (other
+  request errors to "Galaxy connection error: ``<Type>``"), so wrapper
+  text alone cannot be trusted (2nd review, finding 4).
 - Wrapper exceptions (``GalaxyError``, fastmcp's ``ToolError``) whose
-  translation erases the original type are matched only via the
-  discovery provenance marker emitted by ``galaxy.py``
+  translation erases the original type are matched only via the typed
+  provenance marker emitted by ``galaxy.py``
   (``Last request error: ReadTimeout``) — not by bare timeout words,
   which false-positive on e.g. a server literally named "ReadTimeout".
+  The marker is emitted by the discovery path AND the post-discovery
+  timeout translations (shared helper
+  ``ansible_know.errors.request_error_provenance``); MCP aggregation
+  and tool serialization destroy the exception chain but keep the
+  message text, so the marker is what survives end-to-end (3rd
+  review, finding 1).
 - The skip report uses the three-element ``(filename, lineno, reason)``
   form pytest requires — a bare string crashes JUnit serialization and
   ``-rs``.

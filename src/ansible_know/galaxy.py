@@ -18,7 +18,7 @@ import httpx
 
 from ansible_know.cache import BoundedCache
 from ansible_know.config import CACHE_DIR, GALAXY_BASE_URL
-from ansible_know.errors import GalaxyError
+from ansible_know.errors import GalaxyError, request_error_provenance
 
 if TYPE_CHECKING:
     from ansible_know.galaxy_config import GalaxyServerConfig
@@ -501,7 +501,14 @@ class GalaxyClient:
         try:
             return await self._api_get(path, params=params, timeout=timeout)
         except httpx.TimeoutException as exc:
-            raise GalaxyError("Galaxy connection timed out") from exc
+            # Typed provenance survives MCP aggregation/serialization
+            # (which destroys the exception chain), letting the advisory
+            # soft-skip classifier recognize genuine upstream timeouts
+            # after successful discovery (#298 review round 3). Type name
+            # only — never str(exc), which can embed credentials.
+            raise GalaxyError(
+                f"Galaxy connection timed out. {request_error_provenance(exc)}"
+            ) from exc
         except httpx.RequestError as exc:
             raise GalaxyError(f"Galaxy connection error: {type(exc).__name__}") from exc
 
