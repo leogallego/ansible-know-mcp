@@ -344,10 +344,13 @@ class GalaxyClient:
             n_url = self._base
             data: dict[str, Any] | None = None
             got_auth_error = False
-            # Preserve request-failure provenance for the final error
-            # message — a bare "could not discover" hides whether the
-            # cause was a timeout, DNS, or bad JSON (#298 review).
-            last_request_error: str | None = None
+            # Provenance of the FINAL discovery attempt only (#298
+            # review): an earlier attempt's failure must not masquerade
+            # as the cause when a later attempt failed differently.
+            # Records the exception TYPE, never its text — exception
+            # messages can embed credentials (header values, URLs with
+            # embedded tokens) and reach client-visible errors.
+            last_attempt_error: str | None = None
 
             try:
                 resp = await client.get(n_url, **kwargs)
@@ -359,13 +362,16 @@ class GalaxyClient:
                 logger.debug("Discovery probe %s returned HTTP %s", n_url, exc.response.status_code)
                 if exc.response.status_code in (401, 403):
                     got_auth_error = True
+                else:
+                    last_attempt_error = f"HTTP {exc.response.status_code}"
             except (httpx.RequestError, ValueError) as exc:
                 logger.debug("Discovery probe %s failed: %s", n_url, exc)
-                last_request_error = f"{type(exc).__name__}: {exc}"
+                last_attempt_error = type(exc).__name__
 
             if data is None or "available_versions" not in data:
                 if not n_url.rstrip("/").endswith("/api"):
                     n_url = n_url.rstrip("/") + "/api"
+                    last_attempt_error = None
                     try:
                         resp = await client.get(n_url, **kwargs)
                         resp.raise_for_status()
@@ -376,10 +382,12 @@ class GalaxyClient:
                         logger.debug("Discovery probe %s returned HTTP %s", n_url, exc.response.status_code)
                         if exc.response.status_code in (401, 403):
                             got_auth_error = True
+                        else:
+                            last_attempt_error = f"HTTP {exc.response.status_code}"
                         data = None
                     except (httpx.RequestError, ValueError) as exc:
                         logger.debug("Discovery probe %s failed: %s", n_url, exc)
-                        last_request_error = f"{type(exc).__name__}: {exc}"
+                        last_attempt_error = type(exc).__name__
                         data = None
 
             server_label = self.server_name or "default"
@@ -398,8 +406,8 @@ class GalaxyClient:
                     f"no 'available_versions' found. "
                     f"Verify the server URL in ansible.cfg."
                 )
-                if last_request_error:
-                    message += f" Last request error: {last_request_error}."
+                if last_attempt_error:
+                    message += f" Last request error: {last_attempt_error}."
                 raise GalaxyError(message)
 
             versions = data["available_versions"]

@@ -85,6 +85,15 @@ def test_advisory_minority_skips_still_clean(tmp_path):
     assert "**PASSED**" in report
 
 
+def test_advisory_skip_equality_is_clean(tmp_path):
+    """Strict-majority policy: skipped == passed stays clean (2nd review)."""
+    path = tmp_path / "junit.xml"
+    path.write_text(_junit_with(passed=2, skipped=2))
+    report, unsuccessful = summarize(path, advisory=True, outcome="success")
+    assert unsuccessful is False
+    assert "**PASSED**" in report
+
+
 def test_deterministic_job_not_subject_to_skip_majority_rule(tmp_path):
     """The rule is advisory-only: deterministic skips are expected."""
     path = tmp_path / "junit.xml"

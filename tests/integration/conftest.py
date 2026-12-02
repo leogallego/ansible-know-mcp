@@ -5,7 +5,7 @@ services (Galaxy). Upstream timeouts made the job fail on different
 tests run to run (#297), destroying its signal: a real network
 regression was indistinguishable from a Galaxy bad day.
 
-Policy (tightened per the #298 review):
+Policy (tightened per the two #298 reviews):
 
 - Classification is **provenance-based**: only the raised exception
   chain is inspected — never the rendered traceback, which embeds
@@ -15,11 +15,17 @@ Policy (tightened per the #298 review):
   visible even if its message mentions a timeout word.
 - Skippable by type, anywhere in the chain:
   ``httpx.ReadTimeout``/``ConnectTimeout``/``WriteTimeout``.
-  Deliberately excluded: ``httpx.PoolTimeout`` (local client-pool
-  exhaustion — a possible product bug, must stay visible).
-- Wrapper exceptions whose translation erases the original type
-  (``GalaxyError``, fastmcp's ``ToolError``) are matched by their
-  **message text** against narrow timeout phrases only.
+- **Non-skippable transport provenance wins**: if the chain contains
+  any *other* httpx transport/timeout error (``PoolTimeout``,
+  ``ConnectError``, ``ReadError``, …), the test fails even when a
+  wrapper message contains timeout text — the product translates all
+  transport errors to "Galaxy connection timed out", so wrapper text
+  alone cannot be trusted (2nd review, finding 4).
+- Wrapper exceptions (``GalaxyError``, fastmcp's ``ToolError``) whose
+  translation erases the original type are matched only via the
+  discovery provenance marker emitted by ``galaxy.py``
+  (``Last request error: ReadTimeout``) — not by bare timeout words,
+  which false-positive on e.g. a server literally named "ReadTimeout".
 - The skip report uses the three-element ``(filename, lineno, reason)``
   form pytest requires — a bare string crashes JUnit serialization and
   ``-rs``.
@@ -30,6 +36,8 @@ skip-majority report, so a total upstream outage cannot pass.
 """
 
 from __future__ import annotations
+
+import re
 
 import httpx
 import pytest
@@ -46,14 +54,17 @@ except ImportError:  # pragma: no cover — fastmcp is a runtime dependency
 # Exception types skippable wherever they appear in the chain.
 _TIMEOUT_TYPES = (httpx.ReadTimeout, httpx.ConnectTimeout, httpx.WriteTimeout)
 
-# Timeout phrases for wrapper-exception *messages* only. Never matched
-# against the full traceback.
-_TIMEOUT_MESSAGE_SIGNATURES = (
-    "ReadTimeout",
-    "ConnectTimeout",
-    "WriteTimeout",
-    "TimeoutError",
-    "timed out",
+# Any other httpx transport/timeout provenance in the chain makes the
+# failure visible regardless of wrapper text (deliberately excludes
+# PoolTimeout — local pool exhaustion may be a product bug — and
+# connection-level errors, which the product cannot distinguish).
+_ALL_TRANSPORT_TYPES = (httpx.TimeoutException, httpx.TransportError)
+
+# The ONLY wrapper-text pattern that soft-skips: the typed provenance
+# emitted by galaxy.py's discovery path. Marker format is a contract
+# between the two files.
+_PROVENANCE_MARKER = re.compile(
+    r"Last request error: (ReadTimeout|ConnectTimeout|WriteTimeout)\b"
 )
 
 
@@ -73,15 +84,25 @@ def _classify_timeout(excinfo) -> str | None:
     if any(isinstance(exc, AssertionError) for exc in chain):
         return None  # genuine regression — never skip
 
+    # Known transport provenance we deliberately keep visible must not
+    # be overridden by wrapper text (e.g. PoolTimeout wrapped into
+    # "Galaxy connection timed out").
+    if any(
+        isinstance(exc, _ALL_TRANSPORT_TYPES)
+        and not isinstance(exc, _TIMEOUT_TYPES)
+        for exc in chain
+    ):
+        return None
+
     for exc in chain:
         if isinstance(exc, _TIMEOUT_TYPES):
             return type(exc).__name__
 
     for exc in chain:
-        if isinstance(exc, _WRAPPER_TYPES) and any(
-            sig in str(exc) for sig in _TIMEOUT_MESSAGE_SIGNATURES
-        ):
-            return f"{type(exc).__name__} message"
+        if isinstance(exc, _WRAPPER_TYPES):
+            match = _PROVENANCE_MARKER.search(str(exc))
+            if match:
+                return match.group(1)
 
     return None
 
