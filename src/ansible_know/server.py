@@ -250,6 +250,13 @@ async def app_lifespan(server):
                 await check_task
             with contextlib.suppress(asyncio.CancelledError):
                 await cleanup_task
+            # Deterministic session cleanup at shutdown (#269): drop
+            # every live session's temp dirs instead of leaving them
+            # anchored by the module-global _session_manager for the
+            # process lifetime. The try/finally preserves cancellation
+            # propagation from the drain. (The former redhat_client
+            # close here was removed with the nested MCP client, #301.)
+            await sessions.close_all()
 
 mcp = FastMCP(
     name="Ansible Know",
