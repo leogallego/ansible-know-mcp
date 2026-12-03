@@ -201,6 +201,60 @@ class TestSessionManager:
         await mgr.remove_session("does-not-exist")
 
     @pytest.mark.asyncio
+    async def test_close_all_cleans_every_session_and_clears_registry(self):
+        mgr = SessionManager(SharedState(), collection_factory=CollectionManager)
+        state_a = await mgr.get_or_create("s-a")
+        state_b = await mgr.get_or_create("s-b")
+        state_a.collection_manager.cleanup = MagicMock()
+        state_b.collection_manager.cleanup = MagicMock()
+
+        count = await mgr.close_all()
+
+        assert count == 2
+        state_a.collection_manager.cleanup.assert_called_once()
+        state_b.collection_manager.cleanup.assert_called_once()
+        assert mgr.session_count == 0
+
+    @pytest.mark.asyncio
+    async def test_close_all_is_idempotent(self):
+        """Second call is a no-op (#269: safe against double teardown)."""
+        mgr = SessionManager(SharedState(), collection_factory=CollectionManager)
+        await mgr.get_or_create("s1")
+        assert await mgr.close_all() == 1
+        assert await mgr.close_all() == 0
+        assert mgr.session_count == 0
+
+    @pytest.mark.asyncio
+    async def test_close_all_isolates_per_session_failures(self):
+        """One failing cleanup must not prevent the others (#269)."""
+        mgr = SessionManager(SharedState(), collection_factory=CollectionManager)
+        state_a = await mgr.get_or_create("s-a")
+        state_b = await mgr.get_or_create("s-b")
+        state_a.collection_manager.cleanup = MagicMock(
+            side_effect=OSError("rmtree failed")
+        )
+        state_b.collection_manager.cleanup = MagicMock()
+
+        count = await mgr.close_all()
+
+        assert count == 2
+        state_a.collection_manager.cleanup.assert_called_once()
+        state_b.collection_manager.cleanup.assert_called_once()
+        assert mgr.session_count == 0
+
+    @pytest.mark.asyncio
+    async def test_close_all_on_empty_manager_is_noop(self):
+        mgr = SessionManager(SharedState(), collection_factory=CollectionManager)
+        assert await mgr.close_all() == 0
+
+    @pytest.mark.asyncio
+    async def test_close_all_after_remove_session_is_noop(self):
+        mgr = SessionManager(SharedState(), collection_factory=CollectionManager)
+        await mgr.get_or_create("s1")
+        await mgr.remove_session("s1")
+        assert await mgr.close_all() == 0
+
+    @pytest.mark.asyncio
     async def test_on_version_update_with_none(self):
         shared = SharedState(version_info={"installed": "0.3.0", "latest": "0.4.0", "outdated": True})
         mgr = SessionManager(shared, collection_factory=CollectionManager)

@@ -144,6 +144,9 @@ class SessionManager:
       the limit is reached (env: ``ANSIBLE_KNOW_MAX_SESSIONS``).
     - **Periodic cleanup**: call ``cleanup_stale_sessions()`` from a
       background task to evict expired sessions.
+    - **Shutdown cleanup**: ``close_all()`` is called once from the
+      lifespan teardown so no session's temp dirs outlive the server
+      (#269).
 
     The ``collection_factory`` callable is injected by the caller
     (Orchestration layer) so this Foundation-layer module never
@@ -278,6 +281,40 @@ class SessionManager:
         if to_evict:
             logger.info("Evicted %d stale sessions (ttl=%ds)", len(to_evict), self._session_ttl)
         return len(to_evict)
+
+    async def close_all(self) -> int:
+        """Remove every session and clean up its resources (#269).
+
+        Called once from the lifespan shutdown path. Mirrors the
+        existing pop-under-lock / cleanup-outside-lock idiom used by
+        ``remove_session`` and ``cleanup_stale_sessions``:
+
+        - snapshot the registry and clear it **under the lock**, so a
+          session created concurrently during shutdown can't be
+          orphaned;
+        - run each ``CollectionManager.cleanup()`` **outside** the lock
+          (cleanup can block on rmtree) with per-session error
+          isolation, so one failing session can't prevent the others
+          from being cleaned up.
+
+        Idempotent: the registry is empty afterwards and
+        ``CollectionManager.cleanup()`` clears its own tmp-dir
+        reference, so a second call is a no-op.
+        """
+        async with self._lock:
+            states = list(self._sessions.values())
+            self._sessions.clear()
+            self._last_accessed.clear()
+        for state in states:
+            try:
+                state.collection_manager.cleanup()
+            except Exception:
+                logger.warning(
+                    "Session cleanup failed during shutdown", exc_info=True
+                )
+        if states:
+            logger.info("Closed %d session(s) at shutdown", len(states))
+        return len(states)
 
     async def on_version_update(self, new_info: VersionInfo | None) -> None:
         """Update version info and reset upgrade_warned for all sessions."""
