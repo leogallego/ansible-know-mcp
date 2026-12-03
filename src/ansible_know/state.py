@@ -186,6 +186,11 @@ class SessionManager:
         is reached when creating a new session. Reserved for the mint
         path (``ensure_collection``) and the stdio default handle —
         it always materializes a session, even on miss.
+
+        Raises:
+            RuntimeError: If the manager is closed (after
+                ``close_all()``, i.e. the server is shutting down) —
+                no session is created and nothing is registered.
         """
         # Fast path: lockless read is safe in single-threaded asyncio —
         # no await between dict read and timestamp write.
