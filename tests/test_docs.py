@@ -1834,6 +1834,33 @@ class TestCopSearchDocs:
         rtd.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_aap_manifest_hit_works_fully_offline(self):
+        """A shipped AAP manifest search succeeds with no remote backend."""
+        with (
+            patch(
+                "ansible_know.docs._search_rtd_api", new_callable=AsyncMock,
+            ) as rtd,
+            patch("ansible_know.docs._fetch_with_retry", new_callable=AsyncMock),
+        ):
+            results = await search_docs("release notes", source="aap-2.7")
+        assert results
+        assert all(r["source"] == "aap-2.7" for r in results)
+        assert all(
+            r["url"].startswith("https://docs.redhat.com/") for r in results
+        )
+        rtd.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_domain_style_source_is_not_a_builtin_key(self):
+        """search_docs(source='docs.redhat.com') is not aliased to an AAP release."""
+        with pytest.raises(AnsibleKnowError) as excinfo:
+            await search_docs("install", source="docs.redhat.com")
+        msg = str(excinfo.value)
+        assert "Unknown documentation source" in msg
+        # The error must point at the real source keys, not silently alias.
+        assert "aap-2.7" in msg
+
+    @pytest.mark.asyncio
     async def test_ansible_core_miss_may_call_rtd(self, tmp_path):
         manifest = {
             "version": "2.0",
