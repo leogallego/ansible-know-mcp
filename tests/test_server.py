@@ -3761,3 +3761,76 @@ class TestToolErrorClassifier:
             r.levelno == logging.ERROR and "defect" in r.getMessage()
             for r in caplog.records
         )
+
+
+class TestOpenWorldHints:
+    """#261: openWorldHint=True on network-reaching tools, closed world otherwise."""
+
+    # Tools that reach Galaxy, docs.redhat.com / docs.ansible.com, or shell
+    # out to ansible-galaxy (directly or via fallback paths).
+    EXPECTED_OPEN_WORLD = {
+        "search_collections",
+        "search_standalone_roles",
+        "get_standalone_role_doc",
+        "get_module_doc",
+        "get_role_doc",
+        "get_plugin_doc",
+        "get_collection_docs",
+        "search_docs",
+        "fetch_doc",
+        "ensure_collection",
+        "generate_skill",
+        "generate_role_skill",
+        "generate_plugin_skill",
+        "generate_collection_skills",
+    }
+
+    # Local-only tools: ansible-doc corpus, skill dirs, packaging, cache.
+    EXPECTED_CLOSED_WORLD = {
+        "search_modules",
+        "search_plugins",
+        "get_collection_manifest",
+        "list_skills",
+        "get_skill",
+        "package_as_plugin",
+        "package_for_lola",
+        "clear_cache",
+    }
+
+    @pytest.mark.asyncio
+    async def test_open_world_hint_pin(self):
+        """tools/list must declare openWorldHint=True on exactly the
+        network-reaching tools and openWorldHint=False on the local-only
+        ones. The False must be EXPLICIT: MCP defaults openWorldHint to
+        true when omitted (#261 review), so an unspecified value would
+        leave local tools effectively open-world on the wire."""
+        from fastmcp import Client
+
+        from ansible_know.server import mcp
+
+        async with Client(mcp) as client:
+            tools = {t.name: t for t in await client.list_tools()}
+
+        assert set(tools) == self.EXPECTED_OPEN_WORLD | self.EXPECTED_CLOSED_WORLD
+
+        declared_open = {
+            name
+            for name, tool in tools.items()
+            if tool.annotations is not None and tool.annotations.open_world_hint is True
+        }
+        assert declared_open == self.EXPECTED_OPEN_WORLD
+
+        for name in self.EXPECTED_CLOSED_WORLD:
+            annotations = tools[name].annotations
+            assert annotations is not None, f"{name}: annotations missing"
+            assert annotations.open_world_hint is False, (
+                f"{name}: openWorldHint must be explicitly False — omitted "
+                "serializes as the protocol default (true)"
+            )
+
+        # Wire format: camelCase `openWorldHint` must serialize explicitly
+        # for every tool, matching its partition half.
+        for name, tool in tools.items():
+            serialized = tool.model_dump(by_alias=True, exclude_none=True)
+            wire_value = serialized["annotations"]["openWorldHint"]
+            assert wire_value is (name in self.EXPECTED_OPEN_WORLD), name
