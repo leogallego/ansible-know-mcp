@@ -946,7 +946,9 @@ class TestAuthFailureFallback:
         actually carry: the 401 response body, a response header, the
         ``mcp-session-id`` header, the *request URL query* attached to the
         response (which ``raise_for_status`` embeds in the raised
-        ``HTTPStatusError`` message), and the configured endpoint override.
+        ``HTTPStatusError`` message), the configured endpoint override, and
+        the fallback's transport-error message (which the guidance
+        composer receives).
         """
         import logging
 
@@ -954,11 +956,15 @@ class TestAuthFailureFallback:
         sentinel_body = "SENTINEL-BODY-VALUE"
         sentinel_session = "SENTINEL-SESSION-ID"
         sentinel_query = "SENTINEL-QUERY-VALUE"
+        # Seed the *fallback* failure too: the guidance composer receives
+        # this transport error, so a mutation embedding its raw text must
+        # be caught here as well.
+        sentinel_fallback = "SENTINEL-FALLBACK-VALUE"
         leaked_request_url = (
             f"https://docs-mcp.api.redhat.com/mcp?key={sentinel_query}"
         )
         sentinels = (sentinel_header, sentinel_body, sentinel_session,
-                     sentinel_query)
+                     sentinel_query, sentinel_fallback)
 
         nested = RedHatDocsClient(
             mcp_url=leaked_request_url,
@@ -966,8 +972,8 @@ class TestAuthFailureFallback:
         )
         mock_get_client = AsyncMock(spec=httpx.AsyncClient)
         mock_get_client.get = AsyncMock(
-            return_value=_html_response(
-                "<html><h1>denied</h1></html>", url=self.RH_URL, status_code=403,
+            side_effect=httpx.ConnectError(
+                f"connection refused: {sentinel_fallback}"
             )
         )
 
@@ -1010,6 +1016,8 @@ class TestAuthFailureFallback:
         for sentinel in sentinels:
             assert sentinel not in str(excinfo.value)
             assert sentinel not in caplog.text
+        # The transport failure is still identifiable by type, without its text.
+        assert "ConnectError" in str(excinfo.value)
         await nested.close()
 
     @pytest.mark.asyncio

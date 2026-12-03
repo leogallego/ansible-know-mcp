@@ -435,10 +435,6 @@ Server-Sent Events)* → enter the URL below as the Server URL and
 }
 ```
 
-> Red Hat's official guides sometimes abbreviate the endpoint without the
-> `https://` scheme; the full URL above is the form clients accept
-> (OpenCode explicitly requires an absolute URL).
-
 Authoritative setup guides (per-client procedures, configuration schemas, and
 SSO behavior): [Red Hat Documentation MCP server — Get
 started](https://docs.redhat.com/en/documentation/mcp_server_for_red_hat_documentation/current),
