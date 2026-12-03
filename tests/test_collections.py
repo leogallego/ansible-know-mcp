@@ -369,3 +369,192 @@ class TestGalaxyErrorExtraction:
         ]
         assert warning_records, "full stderr must be logged for diagnosis"
         assert "pip Ansible package" in warning_records[0].getMessage()
+
+
+class TestDrainAndCleanup:
+    """Shutdown-safe cleanup: drain in-flight installs before deleting (#269)."""
+
+    def test_rejects_installs_after_close(self, mgr):
+        """After drain_and_cleanup, no install can start — a queued
+        executor task must fail fast instead of recreating the temp dir."""
+        mgr._get_or_create_tmpdir()
+        mgr.drain_and_cleanup()
+        with pytest.raises(CollectionInstallError, match="closed"):
+            mgr._get_or_create_tmpdir()
+        with pytest.raises(CollectionInstallError, match="shutting down"):
+            mgr.ensure_collection("community.general")
+
+    def test_drain_blocks_until_in_flight_install_releases_gate(self, mgr):
+        """Deterministic handshake: while an installer holds the gate,
+        drain_and_cleanup must block and the temp dir must stay intact;
+        once the installer stops, the dir is deleted and the manager is
+        closed."""
+        import os
+
+        tmp_path = mgr._get_or_create_tmpdir()
+        entered = threading.Event()
+        release = threading.Event()
+        holder: dict = {}
+
+        def blocked_run(*args, **kwargs):
+            entered.set()
+            release.wait(10)
+            return _make_subprocess_result(returncode=1, stderr="boom")
+
+        def run_install():
+            with patch("ansible_know.collections._find_ansible_galaxy", return_value="/usr/bin/ansible-galaxy"):
+                with patch("subprocess.run", side_effect=blocked_run):
+                    try:
+                        mgr.ensure_collection("netbox.netbox")
+                    except Exception as exc:  # noqa: BLE001 — asserted below
+                        holder["error"] = exc
+
+        t = threading.Thread(target=run_install)
+        t.start()
+        assert entered.wait(10)
+
+        drained = threading.Event()
+        real_gate = mgr._install_gate
+        reached_gate = threading.Event()
+
+        class _RecordingGate:
+            """Pins that the drain actually reached its gate acquisition —
+            an unscheduled closer would otherwise also look 'alive'."""
+
+            def __enter__(self):
+                reached_gate.set()
+                return real_gate.__enter__()
+
+            def __exit__(self, *exc_info):
+                return real_gate.__exit__(*exc_info)
+
+        mgr._install_gate = _RecordingGate()
+
+        def run_drain():
+            mgr.drain_and_cleanup()
+            drained.set()
+
+        td = threading.Thread(target=run_drain)
+        try:
+            td.start()
+            # While the installer holds the gate, drain cannot complete and
+            # the temp dir must be intact (deterministic: gate held until
+            # release).
+            td.join(timeout=1.0)
+            assert reached_gate.is_set(), "drain never reached its gate acquisition"
+            assert td.is_alive(), "drain must block on the in-flight install"
+            assert not drained.is_set()
+            assert os.path.isdir(tmp_path), "temp dir must not be deleted mid-install"
+        finally:
+            release.set()
+            t.join(10)
+            td.join(10)
+            assert not t.is_alive()
+            assert not td.is_alive(), "drain should finish once the installer stops"
+        assert drained.is_set()
+        assert mgr._closed
+        assert not os.path.isdir(tmp_path)
+        assert isinstance(holder.get("error"), CollectionInstallError)
+
+    def test_successful_install_tail_is_serialized_with_drain(self, mgr):
+        """Regression (#269 re-review, Warning): the install tail — version
+        parsing and cache publication — must be serialized with shutdown.
+        A worker paused after its subprocess must not repopulate a closed
+        manager, and a post-close call must not get a cached-success hit
+        reporting a deleted collection as installed."""
+        import os
+
+        import ansible_know.collections as collections_module
+
+        tmp_path = mgr._get_or_create_tmpdir()
+        at_tail = threading.Event()
+        release_tail = threading.Event()
+        holder: dict = {}
+
+        real_parse = collections_module._parse_version
+
+        def slow_parse(*args, **kwargs):
+            at_tail.set()  # subprocess done, gate still held, not yet published
+            release_tail.wait(10)
+            return real_parse(*args, **kwargs)
+
+        def run_install():
+            with patch(
+                "ansible_know.collections._find_ansible_galaxy",
+                return_value="/usr/bin/ansible-galaxy",
+            ):
+                with patch("subprocess.run", side_effect=lambda *a, **k: _make_subprocess_result(
+                    stdout="Installing 'community.general:9.0.0' to '<path>'\n"
+                    "community.general:9.0.0 was installed successfully"
+                )):
+                    with patch(
+                        "ansible_know.collections._parse_version",
+                        side_effect=slow_parse,
+                    ):
+                        try:
+                            holder["result"] = mgr.ensure_collection("community.general")
+                        except Exception as exc:  # noqa: BLE001 — asserted below
+                            holder["error"] = exc
+
+        t = threading.Thread(target=run_install)
+        t.start()
+        assert at_tail.wait(10), "installer never reached the parse/publish tail"
+
+        drained = threading.Event()
+
+        def run_drain():
+            mgr.drain_and_cleanup()
+            drained.set()
+
+        try:
+            td = threading.Thread(target=run_drain)
+            td.start()
+            # Deterministic: the tail holds the gate, so the drain cannot
+            # complete (and cannot delete the dir or clear the cache).
+            td.join(timeout=1.0)
+            assert td.is_alive(), "drain must block on the unpublished install tail"
+            assert not drained.is_set()
+            assert os.path.isdir(tmp_path), "dir must not be deleted before publication"
+        finally:
+            release_tail.set()
+            t.join(10)
+            td.join(10)
+            assert not t.is_alive()
+            assert not td.is_alive()
+
+        assert "error" not in holder, f"install failed: {holder.get('error')}"
+        assert mgr._closed
+        # Publication happened inside the gate, then drain's cleanup cleared
+        # the cache — the closed manager must NOT report the collection.
+        assert mgr._installed == {}
+        assert not os.path.isdir(tmp_path)
+        with pytest.raises(CollectionInstallError, match="shutting down"):
+            mgr.ensure_collection("community.general")  # not cached-success
+
+    def test_closed_check_precedes_cached_success(self, mgr):
+        """The terminal check must precede the cached-success lookup: even a
+        stale cache entry on a closed manager must not yield an
+        'already_installed' success for a deleted collection (#269
+        re-review)."""
+        mgr.drain_and_cleanup()
+        mgr._installed["community.general"] = "9.0.0"  # simulate stale cache
+        with pytest.raises(CollectionInstallError, match="shutting down"):
+            mgr.ensure_collection("community.general")
+
+    def test_is_idempotent(self, mgr):
+        mgr._get_or_create_tmpdir()
+        mgr.drain_and_cleanup()
+        mgr.drain_and_cleanup()  # second call: closed already set, cleanup no-op
+        assert mgr._closed
+        assert mgr._tmp_dir is None
+
+    def test_plain_cleanup_keeps_manager_usable(self, mgr):
+        """Deliberate scope: eviction paths (remove_session/TTL/LRU) keep
+        using plain cleanup(), whose semantics are unchanged — only the
+        shutdown path (drain_and_cleanup) closes the manager."""
+        mgr._get_or_create_tmpdir()
+        mgr.cleanup()
+        assert not mgr._closed
+        # A later tmpdir request still works (creates a fresh dir)
+        assert mgr._get_or_create_tmpdir()
+        mgr.cleanup()

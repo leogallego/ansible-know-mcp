@@ -194,6 +194,92 @@ class TestFastMCP4Migration:
         assert "error" not in out_data
 
 
+class TestLifespanShutdown:
+    """Deterministic session cleanup at lifespan shutdown (#269)."""
+
+    @pytest.mark.asyncio
+    async def test_lifespan_teardown_calls_close_all(self, monkeypatch):
+        from unittest.mock import AsyncMock
+
+        from fastmcp import Client
+
+        from ansible_know.server import mcp
+        from ansible_know.state import SessionManager
+
+        close_all_mock = AsyncMock(return_value=0)
+        monkeypatch.setattr(SessionManager, "close_all", close_all_mock)
+
+        async with Client(mcp):
+            pass
+
+        close_all_mock.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_lifespan_teardown_removes_session_temp_dirs(self):
+        """A session's temp dir must not survive the server (#269)."""
+        import os
+
+        from fastmcp import Client
+
+        from ansible_know import server as server_module
+        from ansible_know.server import mcp
+        from ansible_know.state import DEFAULT_HANDLE
+
+        async with Client(mcp):
+            manager = server_module._session_manager
+            assert manager is not None
+            state = await manager.get_or_create(DEFAULT_HANDLE)
+            tmp_path = state.collection_manager._get_or_create_tmpdir()
+            assert os.path.isdir(tmp_path)
+
+        manager = server_module._session_manager
+        assert manager is not None
+        assert manager.session_count == 0
+        assert not os.path.isdir(tmp_path)
+
+    @pytest.mark.asyncio
+    async def test_lifespan_teardown_closes_client_even_if_close_all_raises(
+        self, monkeypatch
+    ):
+        """Teardown hardening (#269 review): close_all's per-session
+        isolation covers Exceptions, but a BaseException (e.g. cancellation)
+        can still propagate from the drain — the shared client must then be
+        closed by the finally, while the exception keeps propagating."""
+        from unittest.mock import AsyncMock
+
+        from fastmcp import Client
+
+        from ansible_know.redhat_docs import RedHatDocsClient
+        from ansible_know.server import mcp
+        from ansible_know.state import SessionManager
+
+        close_all_mock = AsyncMock(side_effect=RuntimeError("drain boom"))
+        monkeypatch.setattr(SessionManager, "close_all", close_all_mock)
+        client_close_mock = AsyncMock()
+        monkeypatch.setattr(RedHatDocsClient, "close", client_close_mock)
+
+        with pytest.raises(RuntimeError, match="drain boom"):
+            async with Client(mcp):
+                pass
+
+        close_all_mock.assert_awaited_once()
+        client_close_mock.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_lifespan_teardown_is_safe_with_no_sessions(self):
+        from fastmcp import Client
+
+        from ansible_know import server as server_module
+        from ansible_know.server import mcp
+
+        async with Client(mcp):
+            pass
+
+        manager = server_module._session_manager
+        assert manager is not None
+        assert manager.session_count == 0
+
+
 class TestSearchDocsTool:
     @pytest.mark.asyncio
     async def test_search_docs(self, mock_doc_fetch):
