@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-03
+
 ### Fixed
 
 - `fetch_doc` for `docs.redhat.com` URLs works again: when the deprecated nested MCP client is rejected with HTTP 401 (the GA docs-mcp endpoint requires OAuth, which the nested client never sends), ansible-know now attempts the existing unauthenticated public-HTML fetch of the same page and logs the fallback provenance. If public retrieval also fails, the error names the cause, includes a credential-safe failure summary (exception type and HTTP status only — never raw upstream text, headers, or session IDs), and gives copy-paste guidance for connecting the GA MCP server for Red Hat Documentation (`https://docs-mcp.api.redhat.com/mcp`) directly in the AI client. HTTP 401 is the only auth trigger; token-budget and landing-page errors keep their own messages, and the URL-rejection fallback behavior is unchanged (#300)
