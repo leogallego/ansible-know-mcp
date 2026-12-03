@@ -214,6 +214,30 @@ class TestFetchRedhatDocHttp:
             await fetch_redhat_doc_http(self.AAP27_URL, http_client=mock_http)
 
     @pytest.mark.asyncio
+    async def test_off_domain_redirect_is_policy_error_not_ga_guidance(self):
+        """The public entry point keeps the typed policy rejection (#301).
+
+        Refusing a redirect off docs.redhat.com is deliberate policy, not a
+        retrieval failure — it must NOT be wrapped in GA-server guidance.
+        """
+        mock_http = AsyncMock(spec=httpx.AsyncClient)
+        mock_http.get = AsyncMock(
+            return_value=httpx.Response(
+                200,
+                text="<html><article><h1>Nope</h1></article></html>",
+                headers={"content-type": "text/html"},
+                request=httpx.Request("GET", "https://evil.example/doc"),
+            )
+        )
+
+        with pytest.raises(AnsibleKnowError, match="unexpected domain") as excinfo:
+            await fetch_redhat_doc(self.AAP27_URL, http_client=mock_http)
+
+        msg = str(excinfo.value)
+        assert "Connect the GA MCP server" not in msg
+        assert "docs-mcp.api.redhat.com/mcp" not in msg
+
+    @pytest.mark.asyncio
     async def test_revalidates_url_before_get(self):
         mock_http = AsyncMock(spec=httpx.AsyncClient)
         mock_http.get = AsyncMock()
@@ -527,8 +551,7 @@ class TestFetchRedhatDoc:
         actually carry: the 403 response body, a response header, and the
         *request URL query* attached to the response (which
         ``raise_for_status`` embeds in the raised ``HTTPStatusError``
-        message). A transport-error sentinel covers the guidance composer's
-        other input.
+        message). The seeded response itself drives the failure path.
         """
         import logging
 
@@ -536,7 +559,7 @@ class TestFetchRedhatDoc:
         sentinel_body = "SENTINEL-BODY-VALUE"
         sentinel_query = "SENTINEL-QUERY-VALUE"
         sentinel_fallback = "SENTINEL-FALLBACK-VALUE"
-        leaked_request_url = f"{self.RH_URL}?key={sentinel_query}"
+        fetched_url = f"{self.RH_URL}?key={sentinel_query}"
         sentinels = (sentinel_header, sentinel_body, sentinel_query,
                      sentinel_fallback)
 
@@ -547,55 +570,76 @@ class TestFetchRedhatDoc:
             403,
             text=f"denied {sentinel_body}",
             headers={"x-upstream-hint": sentinel_header},
-            request=httpx.Request("GET", leaked_request_url),
+            request=httpx.Request("GET", fetched_url),
         )
         with pytest.raises(httpx.HTTPStatusError) as raw_exc:
             status_resp.raise_for_status()
         assert sentinel_query in str(raw_exc.value)
 
-        # Phase 2 — the full public fetch must not surface any of them.
+        # Phase 2 — the *same sentinel-bearing response* is what the public
+        # fetch receives: HTTP 403 → raise_for_status → retrieval error →
+        # guidance. The query sentinel also rides the fetched URL itself,
+        # which the retrieval-error message embeds before guidance strips it.
         mock_http = AsyncMock(spec=httpx.AsyncClient)
         mock_http.get = AsyncMock(
             side_effect=httpx.ConnectError(
                 f"connection refused: {sentinel_fallback}"
             )
         )
+
         with caplog.at_level(logging.DEBUG, logger="ansible_know"):
-            with pytest.raises(AnsibleKnowError) as excinfo:
+            # Transport path: ConnectError carrying the fallback sentinel.
+            with pytest.raises(AnsibleKnowError) as transport_excinfo:
                 await fetch_redhat_doc(self.RH_URL, http_client=mock_http)
 
+            # Status path: the sentinel-bearing 403 response, fetched via a
+            # URL that itself carries the query sentinel.
+            status_mock = AsyncMock(spec=httpx.AsyncClient)
+            status_mock.get = AsyncMock(return_value=status_resp)
+            with pytest.raises(AnsibleKnowError) as status_excinfo:
+                await fetch_redhat_doc(fetched_url, http_client=status_mock)
+
+        # Guidance may contain the bounded status and exception type —
+        # nothing else from upstream: not the body, headers, query, or
+        # raw exception text.
         for sentinel in sentinels:
-            assert sentinel not in str(excinfo.value)
+            assert sentinel not in str(transport_excinfo.value)
+            assert sentinel not in str(status_excinfo.value)
             assert sentinel not in caplog.text
         # The transport failure is still identifiable by type, without its text.
-        assert "ConnectError" in str(excinfo.value)
+        assert "ConnectError" in str(transport_excinfo.value)
+        # The status failure cites the bounded code, not the response text.
+        assert "HTTP 403" in str(status_excinfo.value)
 
     @pytest.mark.asyncio
     async def test_status_error_text_from_response_never_leaks(self, caplog):
-        """A sentinel that reaches raise_for_status text is still composed safely."""
+        """Sentinels reaching raise_for_status *and* the fetched URL are stripped."""
         import logging
 
         sentinel_body = "SENTINEL-STATUS-BODY"
-        url_with_query = f"{self.RH_URL}?token=SENTINEL-QUERY-VALUE"
+        sentinel_query = "SENTINEL-STATUS-QUERY"
+        # The query sentinel rides the fetched URL: raise_for_status embeds
+        # that request URL, and the retrieval-error message embeds the
+        # fetched url — both before guidance is composed from status alone.
+        fetched_url = f"{self.RH_URL}?token={sentinel_query}"
         mock_http = AsyncMock(spec=httpx.AsyncClient)
         mock_http.get = AsyncMock(
             return_value=httpx.Response(
                 500,
                 text=f"upstream error: {sentinel_body}",
                 headers={"content-type": "text/html"},
-                request=httpx.Request("GET", url_with_query),
+                request=httpx.Request("GET", fetched_url),
             )
         )
 
         with caplog.at_level(logging.DEBUG, logger="ansible_know"):
             with pytest.raises(AnsibleKnowError) as excinfo:
-                await fetch_redhat_doc(self.RH_URL, http_client=mock_http)
+                await fetch_redhat_doc(fetched_url, http_client=mock_http)
 
         msg = str(excinfo.value)
         assert "HTTP 500" in msg
-        assert sentinel_body not in msg
-        assert "SENTINEL-QUERY-VALUE" not in msg
-        for sentinel in (sentinel_body, "SENTINEL-QUERY-VALUE"):
+        for sentinel in (sentinel_body, sentinel_query):
+            assert sentinel not in msg
             assert sentinel not in caplog.text
         # Status is bounded: it comes from the response code, not the text.
         assert isinstance(GA_SERVER_HINT, str)

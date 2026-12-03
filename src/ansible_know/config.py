@@ -297,8 +297,9 @@ GALAXY_BASE_URL = os.environ.get(
 
 # Removed with the nested Red Hat Documentation MCP client (#301): docs-mcp
 # endpoints are no longer contacted. One-release set-env warning so
-# misconfiguration surfaces instead of silently doing nothing.
-if os.environ.get("ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL", "").strip():
+# misconfiguration surfaces instead of silently doing nothing. Fires for any
+# explicitly set value, including empty/whitespace-only ones.
+if "ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL" in os.environ:
     import logging as _logging
 
     _logging.getLogger("ansible_know").warning(

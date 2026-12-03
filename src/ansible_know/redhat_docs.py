@@ -164,9 +164,19 @@ class _RedHatRetrievalError(AnsibleKnowError):
         self.status_code = status_code
 
 
+class _RedHatPolicyError(AnsibleKnowError):
+    """Host-boundary policy violation, raised unchanged to callers.
+
+    Distinguished from :class:`_RedHatRetrievalError` so the public entry
+    point does NOT translate it into GA-server guidance: refusing to follow
+    a redirect off docs.redhat.com is a deliberate policy rejection, not a
+    retrieval failure the GA server would solve.
+    """
+
+
 def _assert_redhat_host(resp: httpx.Response) -> None:
     if resp.url.host != _RH_DOC_HOST:
-        raise _RedHatRetrievalError(f"Redirect to unexpected domain: {resp.url.host}")
+        raise _RedHatPolicyError(f"Redirect to unexpected domain: {resp.url.host}")
 
 
 async def _http_get_once(
@@ -292,7 +302,8 @@ async def fetch_redhat_doc(
     only the exception type name and, when known, the bounded HTTP status
     code; raw upstream exception text, bodies, and headers are never
     embedded. Token-budget and landing-page finalization errors keep their
-    own actionable messages.
+    own actionable messages, as do host-boundary policy rejections (e.g. a
+    redirect off docs.redhat.com).
     """
     try:
         return await fetch_redhat_doc_http(

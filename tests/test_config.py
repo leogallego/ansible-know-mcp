@@ -315,18 +315,20 @@ class TestRedHatDocsMcpUrlRemoved:
 
         import ansible_know.config as config_module
 
-        monkeypatch.setenv("ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL", "https://old.example/mcp")
-        try:
-            with caplog.at_level(logging.WARNING, logger="ansible_know"):
-                importlib.reload(config_module)
-            assert any(
-                "ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL" in r.getMessage()
-                and "no longer used" in r.getMessage()
-                for r in caplog.records
-            )
-        finally:
-            monkeypatch.delenv("ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL", raising=False)
-            importlib.reload(config_module)
+        for set_value in ("https://old.example/mcp", "", "   "):
+            monkeypatch.setenv("ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL", set_value)
+            try:
+                with caplog.at_level(logging.WARNING, logger="ansible_know"):
+                    importlib.reload(config_module)
+                assert any(
+                    "ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL" in r.getMessage()
+                    and "no longer used" in r.getMessage()
+                    for r in caplog.records
+                ), f"no warning for explicitly set value {set_value!r}"
+            finally:
+                caplog.clear()
+        monkeypatch.delenv("ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL", raising=False)
+        importlib.reload(config_module)
 
     def test_unset_env_does_not_warn(self, monkeypatch, caplog):
         import importlib

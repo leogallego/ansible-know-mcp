@@ -444,9 +444,12 @@ started](https://docs.redhat.com/en/documentation/mcp_server_for_red_hat_documen
 
 Caveats: whether the GA server returns token counts comparable to ansible-know's
 `max_tokens` gating has not been established. The GA server's fetch tool is
-also the recommended replacement for the retired MCP-era manifest rebuild:
-see `scripts/build_aap_manifests.py` (saved-page workflow) for how the
-shipped AAP manifests are regenerated.
+for ad-hoc page retrieval in your AI client — it is **not** part of the
+manifest rebuild: per the pinned decision
+(`docs/superpowers/specs/2026-12-03-aap-manifest-rebuild-decision.md`),
+`scripts/build_aap_manifests.py` regenerates the shipped AAP manifests from
+**browser-saved landing pages** (save each AAP landing page signed-out with
+"Save Page As", then pass the saved HTML files to the script).
 
 ### Removal note (#301)
 
