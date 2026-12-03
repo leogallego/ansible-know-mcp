@@ -1534,86 +1534,102 @@ class TestFetchDocRtdEmbedFallback:
 
 
 class TestFetchDocRedhat:
-    """Tests for fetch_redhat_doc (in redhat_docs module)."""
+    """Tests for fetch_redhat_doc (public-HTTP path, no nested client)."""
+
+    RH_INSTALL_URL = (
+        "https://docs.redhat.com/en/documentation/"
+        "red_hat_ansible_automation_platform/2.7/"
+        "install-proc_installing_containerized_aap"
+    )
+
+    @staticmethod
+    def _article_response(url: str) -> httpx.Response:
+        article_html = (
+            "<html><head><title>Guide | Red Hat Documentation</title></head>"
+            "<body><article>"
+            "<h1>Installing containerized AAP</h1>"
+            "<p>Follow these steps to install.</p>"
+            "</article></body></html>"
+        )
+        return httpx.Response(
+            200,
+            text=article_html,
+            headers={"content-type": "text/html;charset=utf-8"},
+            request=httpx.Request("GET", url),
+        )
 
     @pytest.mark.asyncio
     async def test_redhat_fetch_returns_markdown(self):
-        """fetch_redhat_doc should use RedHatDocsClient and return FetchDocResult."""
+        """fetch_redhat_doc fetches public HTTP and returns FetchDocResult."""
         from ansible_know.redhat_docs import fetch_redhat_doc
 
-        url = "https://docs.redhat.com/en/documentation/red_hat_ansible_automation_platform/2.7/install-proc_installing_containerized_aap"
-        markdown = "# Installing containerized AAP\n\nFollow these steps to install."
+        url = self.RH_INSTALL_URL
 
-        mock_client = AsyncMock()
-        mock_client.fetch = AsyncMock(return_value=markdown)
+        mock_http = AsyncMock(spec=httpx.AsyncClient)
+        mock_http.get = AsyncMock(return_value=self._article_response(url))
 
-        result = await fetch_redhat_doc(url, client=mock_client)
+        result = await fetch_redhat_doc(url, http_client=mock_http)
 
         assert result["title"] == "Installing containerized AAP"
         assert "Follow these steps" in result["content"]
         assert result["source_url"] == url
-        mock_client.fetch.assert_called_once_with(url)
+        mock_http.get.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_redhat_fetch_respects_max_tokens(self):
+    async def test_redhat_fetch_estimates_tokens(self):
         from ansible_know.redhat_docs import fetch_redhat_doc
 
-        url = "https://docs.redhat.com/en/documentation/red_hat_ansible_automation_platform/2.7/install"
-        markdown = "# Title\n\n" + "word " * 10000
+        url = (
+            "https://docs.redhat.com/en/documentation/"
+            "red_hat_ansible_automation_platform/2.7/install"
+        )
+        big_article = (
+            "<html><body><article><h1>Title</h1><p>"
+            + "word " * 10000
+            + "</p></article></body></html>"
+        )
+        mock_http = AsyncMock(spec=httpx.AsyncClient)
+        mock_http.get = AsyncMock(
+            return_value=httpx.Response(
+                200,
+                text=big_article,
+                headers={"content-type": "text/html;charset=utf-8"},
+                request=httpx.Request("GET", url),
+            )
+        )
 
-        mock_client = AsyncMock()
-        mock_client.fetch = AsyncMock(return_value=markdown)
-
-        result = await fetch_redhat_doc(url, client=mock_client)
+        result = await fetch_redhat_doc(url, http_client=mock_http)
         assert result["tokens"] > 0
 
     @pytest.mark.asyncio
-    async def test_redhat_fetch_error_raises(self):
-        from ansible_know.errors import AnsibleKnowError
+    async def test_redhat_fetch_error_raises_ga_guidance(self):
+        """A transport failure yields a credential-safe GA-guidance error."""
         from ansible_know.redhat_docs import fetch_redhat_doc
 
-        url = "https://docs.redhat.com/en/documentation/red_hat_ansible_automation_platform/2.7/broken"
-
-        mock_client = AsyncMock()
-        mock_client.fetch = AsyncMock(
-            side_effect=AnsibleKnowError("MCP fetch failed")
+        url = (
+            "https://docs.redhat.com/en/documentation/"
+            "red_hat_ansible_automation_platform/2.7/broken"
         )
+        mock_http = AsyncMock(spec=httpx.AsyncClient)
+        mock_http.get = AsyncMock(side_effect=httpx.ConnectError("refused"))
 
-        with pytest.raises(AnsibleKnowError, match="MCP fetch failed"):
-            await fetch_redhat_doc(url, client=mock_client)
-
-    @pytest.mark.asyncio
-    async def test_redhat_landing_page_raises_helpful_error(self):
-        """Landing page URLs (returning JSON) should raise, not produce garbage."""
-        from ansible_know.errors import AnsibleKnowError
-        from ansible_know.redhat_docs import fetch_redhat_doc
-
-        url = "https://docs.redhat.com/en/documentation/red_hat_ansible_automation_platform/2.7"
-        landing_json = json.dumps({
-            "product": "Red Hat Ansible Automation Platform",
-            "version": "2.7",
-            "categoryTitles": {"Install": {"titles": []}},
-        })
-
-        mock_client = AsyncMock()
-        mock_client.fetch = AsyncMock(return_value=landing_json)
-
-        with pytest.raises(AnsibleKnowError, match="landing page"):
-            await fetch_redhat_doc(url, client=mock_client)
+        with pytest.raises(AnsibleKnowError, match="Connect the GA MCP server"):
+            await fetch_redhat_doc(url, http_client=mock_http)
 
     @pytest.mark.asyncio
-    async def test_redhat_fetch_raises_without_client(self):
-        """fetch_redhat_doc requires a client — no hidden singleton."""
-        from ansible_know.errors import AnsibleKnowError
+    async def test_redhat_fetch_requires_no_client(self):
+        """fetch_redhat_doc takes no client argument — public HTTP only (#301)."""
+        import inspect
+
         from ansible_know.redhat_docs import fetch_redhat_doc
 
-        url = "https://docs.redhat.com/en/documentation/red_hat_ansible_automation_platform/2.7/install"
-        with pytest.raises(AnsibleKnowError, match="required"):
-            await fetch_redhat_doc(url)
+        params = inspect.signature(fetch_redhat_doc).parameters
+        assert "client" not in params
+        assert set(params) == {"url", "max_tokens", "http_client"}
 
     @pytest.mark.asyncio
     async def test_ansible_url_still_uses_direct_httpx(self):
-        """docs.ansible.com URLs should NOT use RedHatDocsClient."""
+        """docs.ansible.com URLs never touch the Red Hat docs fetch path."""
         clear_cache()
         url = "https://docs.ansible.com/projects/lint/rules/"
 

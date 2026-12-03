@@ -3338,13 +3338,11 @@ class TestFetchDocRedhatDispatch:
         mock_cop.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_redhat_url_dispatches_nested_client_from_shared_state(self):
+    async def test_redhat_url_dispatches_public_fetch_with_http_client(self):
         from ansible_know.server import fetch_doc
         from ansible_know.state import SharedState
 
         shared = SharedState()
-        nested = AsyncMock()
-        shared.redhat_client = nested
         ctx = _make_mock_ctx(None, shared)
 
         fake = {
@@ -3364,7 +3362,9 @@ class TestFetchDocRedhatDispatch:
         mock_rh.assert_awaited_once()
         kwargs = mock_rh.await_args.kwargs
         assert kwargs["url"] == self.RH_URL
-        assert kwargs["client"] is nested
+        # No client argument — the nested MCP client was removed (#301).
+        assert "client" not in kwargs
+        assert "http_client" in kwargs
 
     @pytest.mark.asyncio
     async def test_ansible_url_selects_docs_backend_not_redhat(self):

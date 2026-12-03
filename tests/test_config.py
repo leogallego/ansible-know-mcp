@@ -300,3 +300,49 @@ class TestGetSkillsDirs:
         monkeypatch.setenv("ANSIBLE_KNOW_SKILLS_PATH", "/etc/skills")
         with pytest.raises(ValidationError, match="system directories"):
             get_skills_dirs()
+
+
+class TestRedHatDocsMcpUrlRemoved:
+    """The nested-client endpoint override was removed (#301).
+
+    Setting ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL must produce a one-release
+    deprecation warning at import time instead of silently doing nothing.
+    """
+
+    def test_set_env_warns_at_import(self, monkeypatch, caplog):
+        import importlib
+        import logging
+
+        import ansible_know.config as config_module
+
+        monkeypatch.setenv("ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL", "https://old.example/mcp")
+        try:
+            with caplog.at_level(logging.WARNING, logger="ansible_know"):
+                importlib.reload(config_module)
+            assert any(
+                "ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL" in r.getMessage()
+                and "no longer used" in r.getMessage()
+                for r in caplog.records
+            )
+        finally:
+            monkeypatch.delenv("ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL", raising=False)
+            importlib.reload(config_module)
+
+    def test_unset_env_does_not_warn(self, monkeypatch, caplog):
+        import importlib
+        import logging
+
+        import ansible_know.config as config_module
+
+        monkeypatch.delenv("ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL", raising=False)
+        with caplog.at_level(logging.WARNING, logger="ansible_know"):
+            importlib.reload(config_module)
+        assert not any(
+            "ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL" in r.getMessage()
+            for r in caplog.records
+        )
+
+    def test_constant_removed_from_module(self):
+        import ansible_know.config as config_module
+
+        assert not hasattr(config_module, "REDHAT_DOCS_MCP_URL")

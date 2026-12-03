@@ -1,12 +1,15 @@
-"""Tests for scripts/build_aap_manifests.py URL canonicalization helpers."""
+"""Tests for scripts/build_aap_manifests.py: saved-page devalue parsing and
+URL canonicalization helpers (mocked httpx, no network)."""
 
 from __future__ import annotations
 
 import asyncio
+import gzip
 import importlib.util
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import urlparse
 
 import httpx
 import pytest
@@ -62,19 +65,127 @@ class TestCandidateUrls:
         assert build_aap._candidate_urls(AAP26_BARE, "2.6") == [AAP26_BARE]
 
 
-class TestParseLandingJson:
-    def test_plain_object(self):
-        assert build_aap._parse_landing_json('{"product": "aap"}') == {"product": "aap"}
+class TestExtractNuxtPayload:
+    def _saved_page(self) -> str:
+        """Real docs.redhat.com landing payload (AAP 2.7, captured 2026-12-03)."""
+        fixture = Path(__file__).parent / "data" / "aap27_landing_nuxt_payload.json.gz"
+        payload = gzip.decompress(fixture.read_bytes()).decode("utf-8")
+        return (
+            "<html><head>"
+            f"<script type=\"application/json\" id=\"__NUXT_DATA__\">{payload}</script>"
+            "</head><body></body></html>"
+        )
 
-    def test_wrapped_result_string(self):
-        inner = '{"product": "aap", "version": "2.7"}'
-        raw = json.dumps({"result": inner})
-        assert build_aap._parse_landing_json(raw)["version"] == "2.7"
+    def test_extracts_and_parses_payload(self):
+        blob = build_aap.extract_nuxt_payload(self._saved_page())
+        assert isinstance(blob, list) and len(blob) > 100
 
-    def test_invalid_nested_result_raises_value_error(self):
-        raw = json.dumps({"result": "not-json{"})
+    def test_missing_payload_raises_value_error(self):
+        with pytest.raises(ValueError, match="__NUXT_DATA__"):
+            build_aap.extract_nuxt_payload("<html><body>nope</body></html>")
+
+    def test_invalid_json_raises_value_error(self):
+        html = (
+            "<html><head><script id=\"__NUXT_DATA__\">not-json{</script></head></html>"
+        )
         with pytest.raises(ValueError, match="not valid JSON"):
-            build_aap._parse_landing_json(raw)
+            build_aap.extract_nuxt_payload(html)
+
+    def test_non_array_payload_raises_value_error(self):
+        html = "<html><head><script id=\"__NUXT_DATA__\">{\"a\":1}</script></head></html>"
+        with pytest.raises(ValueError, match="slot array"):
+            build_aap.extract_nuxt_payload(html)
+
+
+class TestParseLandingFromSavedHtml:
+    """Decoding of the real captured landing payload into manifest-ready data."""
+
+    def _landing(self):
+        fixture = Path(__file__).parent / "data" / "aap27_landing_nuxt_payload.json.gz"
+        payload = gzip.decompress(fixture.read_bytes()).decode("utf-8")
+        html = (
+            "<html><head>"
+            f"<script type=\"application/json\" id=\"__NUXT_DATA__\">{payload}</script>"
+            "</head><body></body></html>"
+        )
+        return build_aap.parse_landing_from_saved_html(html)
+
+    def test_landing_structure(self):
+        landing = self._landing()
+        assert landing["product"]["name"] == "Red Hat Ansible Automation Platform"
+        assert "Install" in landing["categoryTitles"]
+        assert "Troubleshoot" in landing["categoryTitles"]
+
+    def test_entry_shape_matches_mcp_era(self):
+        landing = self._landing()
+        entry = landing["categoryTitles"]["Install"]["titles"][0]
+        assert {"name", "description", "url"} <= set(entry)
+        assert entry["name"]
+        assert entry["url"]
+
+    def test_relative_urls_absolutized_with_en_locale(self):
+        landing = self._landing()
+        urls = [
+            t["url"]
+            for block in landing["categoryTitles"].values()
+            for t in block.get("titles", [])
+        ]
+        assert urls
+        for url in urls:
+            if url.startswith("https://docs.redhat.com/"):
+                parsed = urlparse(url)
+                assert parsed.netloc == "docs.redhat.com"
+                # Canonical form carries the /en/ locale segment.
+                assert parsed.path.startswith("/en/") or not parsed.path.startswith(
+                    "/documentation/"
+                )
+
+    def test_round_trip_against_shipped_manifest(self):
+        """Memo requirement: parsed data reconciles with the shipped manifest.
+
+        The live site evolves, so exact equality is not expected; the shipped
+        entry set must remain a large subset (topics+titles overlap) and
+        shared titles must keep byte-identical canonical URLs in the vast
+        majority of cases.
+        """
+        landing = self._landing()
+        entries = build_aap._build_manifest_entries(landing, "2.7")
+        assert entries, "no entries parsed from fixture"
+
+        shipped = json.loads(
+            (Path(__file__).parents[1] / "src/ansible_know/data/aap_27_manifest.json")
+            .read_text()
+        )["files"]
+        shipped_pairs = {(e["topic"], e["title"]) for e in shipped}
+        parsed_pairs = {(e["topic"], e["title"]) for e in entries}
+        overlap = len(parsed_pairs & shipped_pairs) / len(shipped_pairs)
+        assert overlap >= 0.85, f"shipped-entry overlap dropped to {overlap:.2f}"
+
+        # Shared titles: URLs must agree for the overwhelming majority —
+        # the absolutization form (locale prefix) matches the shipped one.
+        shipped_url_by_title = {e["title"]: e["url"] for e in shipped}
+        shared = [
+            e for e in entries
+            if e["title"] in shipped_url_by_title
+        ]
+        same = sum(
+            1 for e in shared if e["url"] == shipped_url_by_title[e["title"]]
+        )
+        assert shared
+        assert same / len(shared) >= 0.85, (
+            f"URL stability regressed: {same}/{len(shared)} match shipped"
+        )
+
+    def test_no_entries_raises_in_build(self):
+        landing = {"categoryTitles": {"Empty": {"titles": []}}}
+        import asyncio
+
+        with pytest.raises(ValueError, match="No guide entries"):
+            asyncio.run(
+                build_aap.build_one_manifest(
+                    landing, "2.7", {"landing": "x", "output": "y.json"}
+                )
+            )
 
 
 class TestTitleMatchesName:

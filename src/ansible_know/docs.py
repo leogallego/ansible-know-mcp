@@ -473,10 +473,8 @@ async def search_docs(
 def clear_cache() -> None:
     """Clear the manifest and page data caches.
 
-    Only clears actual data caches (stale-able content with TTL).
-    Does NOT touch transport clients like RedHatDocsClient — that is
-    not a cache, it manages its own MCP session lifecycle (auto-reconnect
-    on 404 expiry) and lives in SharedState.
+    Only clears actual data caches (stale-able content with TTL); transport
+    clients are not cached.
     """
     _manifest_cache.clear()
     _page_cache.clear()
