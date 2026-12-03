@@ -300,9 +300,7 @@ GALAXY_BASE_URL = os.environ.get(
 # misconfiguration surfaces instead of silently doing nothing. Fires for any
 # explicitly set value, including empty/whitespace-only ones.
 if "ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL" in os.environ:
-    import logging as _logging
-
-    _logging.getLogger("ansible_know").warning(
+    logging.getLogger("ansible_know").warning(
         "ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL is set but no longer used: the nested "
         "Red Hat Documentation MCP client was removed (#301); docs.redhat.com "
         "pages are fetched over unauthenticated public HTTP. Unset the variable "

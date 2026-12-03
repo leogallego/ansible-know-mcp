@@ -123,12 +123,13 @@ def _finalize_doc_result(
     if raw_markdown.lstrip().startswith("{"):
         try:
             json.loads(raw_markdown)
+        except json.JSONDecodeError:
+            pass
+        else:
             raise AnsibleKnowError(
                 "URL appears to be a landing page, not a guide page. "
                 "Use search_docs to find specific guide URLs."
             )
-        except json.JSONDecodeError:
-            pass
 
     content, title = clean_redhat_markdown(raw_markdown)
     content = truncate_response(content)
@@ -137,7 +138,7 @@ def _finalize_doc_result(
     if max_tokens is not None and tokens > max_tokens:
         raise AnsibleKnowError(
             f"Page has ~{tokens} tokens (max_tokens={max_tokens}). "
-            f"Fetch without max_tokens or increase the limit."
+            "Fetch without max_tokens or increase the limit."
         )
 
     return {

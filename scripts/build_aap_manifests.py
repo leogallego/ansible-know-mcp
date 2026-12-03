@@ -112,7 +112,7 @@ _TITLE_MATCH_RATIO = 0.4
 # Saved-page parsing: Nuxt __NUXT_DATA__ flat devalue-style decoding
 # ---------------------------------------------------------------------------
 
-def extract_nuxt_payload(html: str) -> list:
+def extract_nuxt_payload(html: str) -> list[object]:
     """Extract and parse the ``__NUXT_DATA__`` JSON payload from saved HTML."""
     match = _NUXT_DATA_RE.search(html)
     if match is None:
@@ -129,7 +129,9 @@ def extract_nuxt_payload(html: str) -> list:
     return blob
 
 
-def _decode_devalue_slot(blob: list, index: int, memo: dict) -> object:
+def _decode_devalue_slot(
+    blob: list[object], index: int, memo: dict[int, object]
+) -> object:
     """Resolve one slot of a Nuxt flat devalue-style payload.
 
     Format (as served by docs.redhat.com): the payload is a flat JSON array;
@@ -181,7 +183,9 @@ def _decode_devalue_slot(blob: list, index: int, memo: dict) -> object:
     return value  # str / int / bool / None stored in the slot
 
 
-def _decode_devalue_value(blob: list, value: object, memo: dict) -> object:
+def _decode_devalue_value(
+    blob: list[object], value: object, memo: dict[int, object]
+) -> object:
     """Decode a value that is stored inline in the payload (not a slot)."""
     if isinstance(value, int):
         return _decode_devalue_slot(blob, value, memo)
@@ -192,7 +196,7 @@ def _decode_devalue_value(blob: list, value: object, memo: dict) -> object:
     return value
 
 
-def extract_landing(blob: list) -> dict:
+def extract_landing(blob: list[object]) -> dict[str, object]:
     """Locate and decode the landing-page object (the dict with categoryTitles)."""
     for index, value in enumerate(blob):
         if isinstance(value, dict) and "categoryTitles" in value:
