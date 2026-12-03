@@ -238,32 +238,29 @@ class TestLifespanShutdown:
         assert not os.path.isdir(tmp_path)
 
     @pytest.mark.asyncio
-    async def test_lifespan_teardown_closes_client_even_if_close_all_raises(
+    async def test_lifespan_teardown_propagates_close_all_failure(
         self, monkeypatch
     ):
         """Teardown hardening (#269 review): close_all's per-session
         isolation covers Exceptions, but a BaseException (e.g. cancellation)
-        can still propagate from the drain — the shared client must then be
-        closed by the finally, while the exception keeps propagating."""
+        can still propagate from the drain — lifespan teardown must not
+        swallow it. (#301 removed the former nested-client close that the
+        finally used to guarantee.)"""
         from unittest.mock import AsyncMock
 
         from fastmcp import Client
 
-        from ansible_know.redhat_docs import RedHatDocsClient
         from ansible_know.server import mcp
         from ansible_know.state import SessionManager
 
         close_all_mock = AsyncMock(side_effect=RuntimeError("drain boom"))
         monkeypatch.setattr(SessionManager, "close_all", close_all_mock)
-        client_close_mock = AsyncMock()
-        monkeypatch.setattr(RedHatDocsClient, "close", client_close_mock)
 
         with pytest.raises(RuntimeError, match="drain boom"):
             async with Client(mcp):
                 pass
 
         close_all_mock.assert_awaited_once()
-        client_close_mock.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_lifespan_teardown_is_safe_with_no_sessions(self):
@@ -3424,13 +3421,11 @@ class TestFetchDocRedhatDispatch:
         mock_cop.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_redhat_url_dispatches_nested_client_from_shared_state(self):
+    async def test_redhat_url_dispatches_public_fetch_with_http_client(self):
         from ansible_know.server import fetch_doc
         from ansible_know.state import SharedState
 
         shared = SharedState()
-        nested = AsyncMock()
-        shared.redhat_client = nested
         ctx = _make_mock_ctx(None, shared)
 
         fake = {
@@ -3450,7 +3445,9 @@ class TestFetchDocRedhatDispatch:
         mock_rh.assert_awaited_once()
         kwargs = mock_rh.await_args.kwargs
         assert kwargs["url"] == self.RH_URL
-        assert kwargs["client"] is nested
+        # No client argument — the nested MCP client was removed (#301).
+        assert "client" not in kwargs
+        assert "http_client" in kwargs
 
     @pytest.mark.asyncio
     async def test_ansible_url_selects_docs_backend_not_redhat(self):

@@ -212,7 +212,6 @@ async def app_lifespan(server):
     global _shared_state, _session_manager
     from ansible_know.collections import CollectionManager
     from ansible_know.galaxy_config import load_galaxy_servers
-    from ansible_know.redhat_docs import RedHatDocsClient
 
     galaxy_servers = await run_in_executor(load_galaxy_servers)
     from ansible_know.config import USER_AGENT
@@ -225,7 +224,6 @@ async def app_lifespan(server):
     ) as client:
         shared = SharedState(
             galaxy_servers=galaxy_servers,
-            redhat_client=RedHatDocsClient(http_client=client),
         )
         sessions = SessionManager(shared, collection_factory=CollectionManager)
         _shared_state = shared
@@ -255,14 +253,10 @@ async def app_lifespan(server):
             # Deterministic session cleanup at shutdown (#269): drop
             # every live session's temp dirs instead of leaving them
             # anchored by the module-global _session_manager for the
-            # process lifetime. The try/finally guarantees the shared
-            # client is still closed if the drain propagates (e.g.
-            # cancellation mid-drain) while preserving that propagation.
-            try:
-                await sessions.close_all()
-            finally:
-                if shared.redhat_client is not None:
-                    await shared.redhat_client.close()
+            # process lifetime. The try/finally preserves cancellation
+            # propagation from the drain. (The former redhat_client
+            # close here was removed with the nested MCP client, #301.)
+            await sessions.close_all()
 
 mcp = FastMCP(
     name="Ansible Know",
@@ -886,13 +880,12 @@ async def fetch_doc(
     docs.redhat.com, or CoP good-practices raw GitHub README.adoc URLs from
     search_docs hits (not arbitrary raw.githubusercontent.com hosts).
 
-    docs.redhat.com URLs are fetched through a deprecated nested MCP client;
-    when its endpoint requires authentication (HTTP 401), an unauthenticated
-    public-HTML fallback of docs.redhat.com is attempted automatically. If
-    both paths fail, the error explains how to connect the GA Red Hat
-    Documentation MCP server (https://docs-mcp.api.redhat.com/mcp) directly
-    in your AI client — connecting it does not authenticate this nested
-    client. `search_docs` with the aap-2.5/aap-2.6/aap-2.7 sources uses
+    docs.redhat.com URLs are fetched over unauthenticated public HTTP
+    (HTML → markdown, soft-404 detection, /html/ rewriting). When public
+    retrieval fails (bot protection, HTTP errors, not-found pages), the
+    error explains how to connect the GA Red Hat Documentation MCP server
+    (https://docs-mcp.api.redhat.com/mcp) directly in your AI client.
+    `search_docs` with the aap-2.5/aap-2.6/aap-2.7 sources uses
     shipped local manifests and is unaffected.
     """
     logger.info("fetch_doc url=%r max_tokens=%r", url, max_tokens)
@@ -909,7 +902,6 @@ async def fetch_doc(
             from ansible_know.redhat_docs import fetch_redhat_doc
             return await fetch_redhat_doc(
                 url=url, max_tokens=max_tokens,
-                client=_get_shared(ctx).redhat_client,
                 http_client=_get_http_client(ctx),
             )
         if parsed.netloc == "raw.githubusercontent.com":

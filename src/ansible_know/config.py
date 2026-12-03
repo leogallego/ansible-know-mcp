@@ -295,10 +295,19 @@ GALAXY_BASE_URL = os.environ.get(
     "https://galaxy.ansible.com",
 )
 
-REDHAT_DOCS_MCP_URL = os.environ.get(
-    "ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL",
-    "https://docs-mcp.api.redhat.com/mcp",
-)
+# Removed with the nested Red Hat Documentation MCP client (#301): docs-mcp
+# endpoints are no longer contacted. One-release set-env warning so
+# misconfiguration surfaces instead of silently doing nothing. Fires for any
+# explicitly set value, including empty/whitespace-only ones.
+if "ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL" in os.environ:
+    import logging as _logging
+
+    _logging.getLogger("ansible_know").warning(
+        "ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL is set but no longer used: the nested "
+        "Red Hat Documentation MCP client was removed (#301); docs.redhat.com "
+        "pages are fetched over unauthenticated public HTTP. Unset the variable "
+        "to silence this warning."
+    )
 
 def get_rtd_api_token() -> str:
     """Optional Read the Docs API token (Embed/Search).

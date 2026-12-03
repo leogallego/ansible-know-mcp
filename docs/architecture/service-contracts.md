@@ -225,7 +225,7 @@ the process boundary: the Galaxy REST API, the `ansible-doc` CLI, the
 | `galaxy_v1.py` (`GalaxyV1Client`) | `resolution.py` | `galaxy_v1.py` |
 | `collections.py` | `server.py`, `resolution.py` | `collections.py` |
 | `readme_parser.py` | `galaxy.py`, `galaxy_v1.py` | `readme_parser.py` |
-| `redhat_docs.py` (`RedHatDocsClient`) | `server.py` (via `SharedState`) | `redhat_docs.py` |
+| `redhat_docs.py` (`fetch_redhat_doc`) | `server.py` (function call, no shared client) | `redhat_docs.py` |
 
 `GalaxyClient` is the primary class in the codebase. It acts as an async HTTP
 client wrapper for the Galaxy v3 REST API. (`BoundedCache` in the Foundation
@@ -252,18 +252,16 @@ layer and `_ReadmeParser` in `readme_parser.py` are the other classes.)
   (lock-protected, LRU-bounded, TTL-expiring).
 - `collections.py` uses per-collection locks and a global `_install_gate`
   to serialize `ansible-galaxy` subprocess calls.
-- `RedHatDocsClient` methods are **async**. It manages its own MCP session
-  lifecycle (lazy connect, auto-reconnect on 404 expiry). The client
-  instance lives in `SharedState` (created at lifespan, closed at shutdown).
-  Prefer injecting the lifespan ``httpx.AsyncClient`` (shared transport);
-  ``close()`` only closes an owned fallback client. It is a transport
-  client, not a data cache — `clear_cache` does not touch it.
-  **Deprecated (#300):** it sends no ``Authorization`` header, so the GA
-  endpoint rejects it with HTTP 401; ``fetch_redhat_doc`` then falls back to
-  the unauthenticated public-HTML fetch (same module) and, on retrieval
-  failure, returns fixed GA-server guidance. HTTP 401 (typed status code
-  only) is the sole auth trigger. Removal is tracked in #301; ownership and
-  layer placement are unchanged until then.
+- `fetch_redhat_doc` in `redhat_docs.py` is **async** and fetches
+  `docs.redhat.com` pages over unauthenticated public HTTP (HTML → markdown,
+  soft-404 detection, `/html/` rewriting), optionally injecting the lifespan
+  ``httpx.AsyncClient``. It holds no session state and is not stored in
+  `SharedState`. Retrieval failures (HTTP errors, soft-404s, bot protection)
+  surface as credential-safe GA-server guidance at the public entry point;
+  URL-validation, token-budget, landing-page, and host-boundary policy
+  rejections (e.g. a redirect off docs.redhat.com) propagate unchanged.
+  **(#301):** the previous nested MCP client (`RedHatDocsClient`) was removed;
+  ownership and layer placement of the fetch function are unchanged.
 
 ### Violations
 
@@ -363,11 +361,11 @@ AnsibleKnowError
 State is split into process-wide and per-session layers (PR #87):
 
 - **`SharedState`** (process-wide): `galaxy_servers`, `version_info`,
-  `enrichment_semaphore`, `redhat_client`. Created once in lifespan.
-  `version_info` updated by periodic PyPI check. `redhat_client` is a
-  transport client (not a data cache) — shares the lifespan httpx client
-  when injected, manages MCP session lifecycle, and is closed at lifespan
-  shutdown (without closing the shared httpx client), not by `clear_cache`.
+  `enrichment_semaphore`. Created once in lifespan.
+  `version_info` updated by periodic PyPI check.
+  **(#301):** the `redhat_client` transport field was removed with the
+  nested MCP client; `fetch_redhat_doc` receives the lifespan httpx client
+  directly at call time.
 - **`ServerState`** (per-session): `collection_manager`, `missing_collections`,
   `upgrade_warned`. Keyed by a server-minted `collection_handle`. Created by
   `SessionManager.get_or_create()` on the mint/default path; an explicit

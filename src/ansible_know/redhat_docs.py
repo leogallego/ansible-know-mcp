@@ -1,22 +1,15 @@
-"""Async client for the Red Hat Documentation MCP server.
+"""Fetch docs.redhat.com pages as markdown over unauthenticated public HTTP.
 
-Uses JSON-RPC over Streamable HTTP to fetch docs.redhat.com pages as
-markdown via the ``redhat_docs_fetch`` tool. Sessions are initialized
-lazily and re-created on 404 (server-side session expiry).
+The nested Red Hat Documentation MCP client was removed (#301): it sent no
+``Authorization`` header, so the GA docs-mcp endpoint rejected it with HTTP
+401, and the build-time manifest script lost its only data source. Red Hat
+documentation pages are now fetched directly from docs.redhat.com (public
+HTML → markdown) with soft-404 detection and ``/html/`` URL rewriting.
 
-**Deprecated** (#300): the nested MCP client sends no ``Authorization``
-header, so the GA Red Hat Documentation MCP endpoint rejects it with
-HTTP 401. ``fetch_redhat_doc`` therefore treats a typed HTTP 401 as an
-auth failure and falls back to a direct unauthenticated HTTP fetch of
-docs.redhat.com, converting the HTML article to markdown. When that
-public-HTML path also fails, callers receive actionable guidance to
-connect the GA server directly in their AI client. The client is
-slated for removal in #301; the fallback triggers on upstream URL
-rejection too.
-
-When the upstream MCP server rejects a URL as invalid (notably AAP 2.6/2.7
-modular guide slugs), ``fetch_redhat_doc`` falls back to a direct HTTP
-fetch of docs.redhat.com and converts the HTML article to markdown.
+When public retrieval fails — bot protection, HTTP errors, soft-404 pages,
+oversized or non-HTML responses — callers receive a credential-safe error
+carrying connection guidance for the GA MCP server for Red Hat Documentation
+(:data:`GA_SERVER_HINT`), to be connected directly in the AI client.
 """
 
 from __future__ import annotations
@@ -24,14 +17,12 @@ from __future__ import annotations
 import json
 import logging
 import re
-import uuid
-from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 import httpx
 
 from ansible_know.async_utils import optional_http_client
-from ansible_know.config import REDHAT_DOCS_MCP_URL, USER_AGENT
+from ansible_know.config import USER_AGENT
 from ansible_know.errors import AnsibleKnowError, ValidationError
 from ansible_know.text_utils import (
     clean_redhat_markdown,
@@ -39,38 +30,25 @@ from ansible_know.text_utils import (
     html_to_markdown,
 )
 from ansible_know.types import FetchDocResult
-from ansible_know.validation import sanitize_error, truncate_response, validate_doc_url
+from ansible_know.validation import truncate_response, validate_doc_url
 
 logger = logging.getLogger("ansible_know")
 
 __all__ = [
     "GA_SERVER_HINT",
-    "RedHatDocsClient",
     "fetch_redhat_doc",
     "fetch_redhat_doc_http",
     "html_to_markdown",
-    "parse_mcp_sse",
 ]
 
-_MCP_PROTOCOL_VERSION = "2024-11-05"
-_MAX_RETRIES = 3
-_MAX_RESPONSE_SIZE = 2_000_000  # 2MB
 # HTML pages are larger than Cloudflare markdown; modular AAP guides are ~1MB,
 # but some html-single books exceed 2MB. Cap below manifests (5MB).
 _MAX_DOC_FETCH_SIZE = 5_000_000
 _RH_DOC_HOST = "docs.redhat.com"
 
-# Narrow trigger for HTTP fallback: upstream URL validator rejections only.
-# Do not match generic "Invalid URL" / unrelated "not a valid … link" text.
-_MCP_URL_REJECTION_RE = re.compile(
-    r"not a valid(?:\s+red\s+hat)?\s+documentation\s+link\b"
-    r"|invalid\s+(?:red\s+hat\s+)?documentation\s+(?:url|link)\b",
-    re.IGNORECASE,
-)
-
-# Actionable guidance returned when the nested MCP client is rejected with
-# HTTP 401 and the public-HTML fallback also fails (#300). Fixed text only —
-# never compose this from upstream exception messages, bodies, or headers.
+# Actionable guidance returned when the public-HTML fetch fails (#300/#301).
+# Fixed text only — never compose this from upstream exception messages,
+# bodies, or headers.
 GA_SERVER_HINT = (
     "Connect the GA MCP server for Red Hat Documentation directly in your AI "
     "client: https://docs-mcp.api.redhat.com/mcp (Streamable HTTP, OAuth). "
@@ -78,8 +56,7 @@ GA_SERVER_HINT = (
     "https://docs-mcp.api.redhat.com/mcp`, then `/mcps` to sign in. Use that "
     "server's fetch tool for this page. Setup for other clients: README "
     '"Red Hat product documentation". `search_docs(source="aap-2.7", ...)` '
-    "and the other shipped AAP manifests still work locally. Connecting the "
-    "GA server does not authenticate this nested client."
+    "and the other shipped AAP manifests still work locally."
 )
 _HTML_SEGMENT_RE = re.compile(r"/(html(?:-single)?)/")
 _INDEX_SUFFIX_RE = re.compile(r"/index/?$")
@@ -93,230 +70,6 @@ _HTML_SOFT_404_H1_RE = re.compile(
     r"<h1[^>]*>\s*404\b.{0,40}page\s+not\s+found",
     re.IGNORECASE,
 )
-
-
-def parse_mcp_sse(body: str) -> dict[str, Any] | None:
-    """Extract JSON-RPC response from an MCP SSE (text/event-stream) body.
-
-    Returns the last ``data:`` line that contains a ``result`` or ``error``
-    key, or None if no valid response is found.
-    """
-    response = None
-    for line in body.splitlines():
-        stripped = line.strip()
-        if not stripped.startswith("data:"):
-            continue
-        try:
-            obj = json.loads(stripped[5:].strip())
-        except (ValueError, json.JSONDecodeError):
-            continue
-        if isinstance(obj, dict) and ("result" in obj or "error" in obj):
-            response = obj
-    return response
-
-
-class RedHatDocsClient:
-    """Async client for the Red Hat Documentation MCP server.
-
-    Connects to ``docs-mcp.api.redhat.com`` via JSON-RPC over Streamable
-    HTTP. Sessions are initialized lazily on first ``fetch()`` call and
-    re-created transparently when the server returns 404 (session expiry).
-
-    Prefer injecting the lifespan ``httpx.AsyncClient`` so MCP traffic
-    shares the process pool/timeouts. When omitted, an owned client is
-    created on first connect and closed by :meth:`close`.
-    """
-
-    def __init__(
-        self,
-        mcp_url: str | None = None,
-        http_client: httpx.AsyncClient | None = None,
-    ):
-        self.mcp_url = mcp_url or REDHAT_DOCS_MCP_URL
-        self._session_id: str | None = None
-        self._http_client = http_client
-        self._owned_client: httpx.AsyncClient | None = None
-
-    def _get_client(self) -> httpx.AsyncClient:
-        """Return the shared client or create a short-lived owned one."""
-        if self._http_client is not None:
-            return self._http_client
-        if self._owned_client is None:
-            self._owned_client = httpx.AsyncClient(
-                timeout=httpx.Timeout(30.0, read=120.0),
-            )
-        return self._owned_client
-
-    async def connect(self) -> None:
-        """Initialize MCP session. Called automatically by ``fetch()``."""
-        client = self._get_client()
-        self._session_id = None
-
-        resp = await client.post(
-            self.mcp_url,
-            json={
-                "jsonrpc": "2.0",
-                "id": str(uuid.uuid4()),
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": _MCP_PROTOCOL_VERSION,
-                    "capabilities": {},
-                    "clientInfo": {"name": USER_AGENT, "version": "1.0"},
-                },
-            },
-            headers=_mcp_headers(None),
-        )
-        resp.raise_for_status()
-        self._session_id = resp.headers.get("mcp-session-id")
-
-        await client.post(
-            self.mcp_url,
-            json={
-                "jsonrpc": "2.0",
-                "method": "notifications/initialized",
-                "params": {},
-            },
-            headers=_mcp_headers(self._session_id),
-        )
-
-    async def fetch(self, url: str) -> str:
-        """Fetch a docs.redhat.com page via the MCP server.
-
-        Returns raw text content (markdown for guide pages, JSON for landing
-        pages). Retries with session re-init on 404.
-        """
-        for attempt in range(_MAX_RETRIES):
-            if self._session_id is None:
-                await self.connect()
-            try:
-                return await self._call_tool("redhat_docs_fetch", {"url": url})
-            except _McpSessionExpired:
-                logger.debug(
-                    "MCP session expired (attempt %d/%d), reinitializing",
-                    attempt + 1, _MAX_RETRIES,
-                )
-                self._session_id = None
-                continue
-        raise AnsibleKnowError(
-            f"Red Hat Docs MCP fetch failed after {_MAX_RETRIES} retries "
-            f"(session kept expiring) for {url}"
-        )
-
-    async def _call_tool(self, name: str, arguments: dict[str, Any]) -> str:
-        """Call an MCP tool and return its text content."""
-        if self._session_id is None:
-            raise AnsibleKnowError("RedHatDocsClient not connected")
-        resp = await self._get_client().post(
-            self.mcp_url,
-            json={
-                "jsonrpc": "2.0",
-                "id": str(uuid.uuid4()),
-                "method": "tools/call",
-                "params": {"name": name, "arguments": arguments},
-            },
-            headers=_mcp_headers(self._session_id),
-        )
-        if resp.status_code == 404:
-            raise _McpSessionExpired()
-        resp.raise_for_status()
-
-        if len(resp.content) > _MAX_RESPONSE_SIZE:
-            raise AnsibleKnowError(
-                f"MCP response too large: {len(resp.content)} bytes "
-                f"(max {_MAX_RESPONSE_SIZE})"
-            )
-
-        parsed = parse_mcp_sse(resp.text)
-        if parsed is None:
-            raise AnsibleKnowError(f"No valid JSON-RPC response from MCP server for {name}")
-        if "error" in parsed:
-            msg = parsed["error"].get("message", str(parsed["error"]))
-            raise AnsibleKnowError(f"MCP tool {name} error: {sanitize_error(msg)}")
-
-        result = parsed.get("result", {})
-        content_blocks = result.get("content", [])
-        raw = "".join(
-            block.get("text", "")
-            for block in content_blocks
-            if block.get("type") == "text"
-        )
-        if result.get("isError"):
-            raise AnsibleKnowError(
-                f"MCP tool {name} error: {sanitize_error(raw or 'unknown error')}"
-            )
-        return _unwrap_mcp_result(raw)
-
-    async def close(self) -> None:
-        """Close an owned HTTP client (if any) and clear session state.
-
-        Shared lifespan clients are never closed here.
-        """
-        if self._owned_client is not None:
-            await self._owned_client.aclose()
-            self._owned_client = None
-        self._session_id = None
-
-
-class _McpSessionExpired(Exception):
-    """Internal: MCP server returned 404 (session expired)."""
-
-
-def _mcp_headers(session_id: str | None) -> dict[str, str]:
-    """Build HTTP headers for an MCP request."""
-    headers = {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-        "MCP-Protocol-Version": _MCP_PROTOCOL_VERSION,
-    }
-    if session_id:
-        headers["mcp-session-id"] = session_id
-    return headers
-
-
-def _is_mcp_url_rejection(exc: BaseException) -> bool:
-    """Return True when *exc* is an upstream RH Docs MCP URL-validation error."""
-    if not isinstance(exc, AnsibleKnowError):
-        return False
-    return bool(_MCP_URL_REJECTION_RE.search(str(exc)))
-
-
-class _RedHatRetrievalError(AnsibleKnowError):
-    """Expected public-HTML retrieval/response-validation failure.
-
-    Private subtype used by the auth-fallback path to distinguish HTTP
-    retrieval and content-validation failures (which translate into GA
-    guidance) from finalization/policy errors such as token-budget and
-    landing-page rejections (which propagate unchanged). ``status_code``
-    carries the upstream HTTP status when one is known, so guidance can
-    cite it without embedding raw exception text.
-    """
-
-    def __init__(self, message: str, status_code: int | None = None) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-
-
-def _is_auth_failure(exc: BaseException) -> bool:
-    """Return True only for a typed HTTP 401 from the Red Hat Docs MCP fetch.
-
-    The GA docs-mcp endpoint requires OAuth, which the nested client does
-    not send (#300). A bare 403 — even with a ``WWW-Authenticate: Bearer``
-    challenge — other statuses, transport errors, and any string-based
-    signal (``"401"``, ``"needs_auth"``) are NOT auth triggers: only a real
-    ``httpx.HTTPStatusError`` with status 401 counts in Phase 1. Never
-    inspect ``str(exc)``; only the typed status code.
-    """
-    if not isinstance(exc, httpx.HTTPStatusError):
-        return False
-    return exc.response.status_code == 401
-
-
-def _is_url_rejection_message(text: str) -> bool:
-    """Return True when MCP returned a short URL-rejection string as content."""
-    stripped = text.strip()
-    if not stripped or len(stripped) > 300:
-        return False
-    return bool(_MCP_URL_REJECTION_RE.search(stripped))
 
 
 def _is_soft_404_markdown(markdown: str) -> bool:
@@ -395,9 +148,35 @@ def _finalize_doc_result(
     }
 
 
+class _RedHatRetrievalError(AnsibleKnowError):
+    """Expected public-HTML retrieval/response-validation failure.
+
+    Private subtype used by :func:`fetch_redhat_doc` to distinguish HTTP
+    retrieval and content-validation failures (which translate into GA
+    guidance) from finalization/policy errors such as token-budget and
+    landing-page rejections (which propagate unchanged). ``status_code``
+    carries the upstream HTTP status when one is known, so guidance can
+    cite it without embedding raw exception text.
+    """
+
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class _RedHatPolicyError(AnsibleKnowError):
+    """Host-boundary policy violation, raised unchanged to callers.
+
+    Distinguished from :class:`_RedHatRetrievalError` so the public entry
+    point does NOT translate it into GA-server guidance: refusing to follow
+    a redirect off docs.redhat.com is a deliberate policy rejection, not a
+    retrieval failure the GA server would solve.
+    """
+
+
 def _assert_redhat_host(resp: httpx.Response) -> None:
     if resp.url.host != _RH_DOC_HOST:
-        raise _RedHatRetrievalError(f"Redirect to unexpected domain: {resp.url.host}")
+        raise _RedHatPolicyError(f"Redirect to unexpected domain: {resp.url.host}")
 
 
 async def _http_get_once(
@@ -474,8 +253,8 @@ async def fetch_redhat_doc_http(
 ) -> FetchDocResult:
     """Fetch a docs.redhat.com page over HTTP and convert HTML to markdown.
 
-    Used as a workaround when the Red Hat Documentation MCP server rejects
-    a URL (AAP 2.6/2.7 modular slugs). Stays on docs.redhat.com only.
+    Unauthenticated public fetch; stays on docs.redhat.com only. Raises
+    :class:`_RedHatRetrievalError` for expected retrieval failures.
     """
     try:
         validate_doc_url(url)
@@ -509,121 +288,37 @@ async def fetch_redhat_doc_http(
 async def fetch_redhat_doc(
     url: str,
     max_tokens: int | None = None,
-    client: RedHatDocsClient | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> FetchDocResult:
-    """Fetch a docs.redhat.com page via MCP, with HTTP fallback on 401 or URL rejection.
+    """Fetch a docs.redhat.com page over unauthenticated public HTTP.
 
-    Prefers the Red Hat Documentation MCP server. The nested client sends no
-    ``Authorization`` header, so the GA endpoint rejects it with HTTP 401 —
-    a typed auth failure triggers the unauthenticated public-HTML fetch +
-    HTML→markdown conversion. The fallback also runs when MCP rejects the
-    URL as invalid (the known upstream failure for AAP 2.6/2.7 modular
-    slugs). When the public-HTML path fails after an auth failure, the
-    raised error carries GA-server connection guidance
-    (:data:`GA_SERVER_HINT`); token-budget and landing-page finalization
-    errors keep their own actionable messages.
+    The nested Red Hat Documentation MCP client was removed (#301): it sent
+    no ``Authorization`` header, so the GA docs-mcp endpoint rejected it with
+    HTTP 401. docs.redhat.com pages are now fetched directly (public HTML →
+    markdown conversion, soft-404 detection, ``/html/`` rewriting).
 
-    The caller (Orchestration layer) owns client lifecycles — MCP client via
-    SharedState, optional shared httpx.AsyncClient from lifespan.
+    When public retrieval fails, the raised error carries GA-server
+    connection guidance (:data:`GA_SERVER_HINT`) and is credential-safe —
+    only the exception type name and, when known, the bounded HTTP status
+    code; raw upstream exception text, bodies, and headers are never
+    embedded. Token-budget and landing-page finalization errors keep their
+    own actionable messages, as do host-boundary policy rejections (e.g. a
+    redirect off docs.redhat.com).
     """
-    if client is None:
-        raise AnsibleKnowError("RedHatDocsClient is required — pass via SharedState")
-
     try:
-        raw = await client.fetch(url)
-    except AnsibleKnowError as exc:
-        if not _is_mcp_url_rejection(exc):
-            raise
-        logger.warning(
-            "Red Hat Docs MCP rejected URL (upstream URL validation); "
-            "falling back to direct HTTP fetch: %s",
-            url,
-        )
         return await fetch_redhat_doc_http(
             url, max_tokens=max_tokens, http_client=http_client,
         )
-    except httpx.HTTPStatusError as exc:
-        if not _is_auth_failure(exc):
-            raise
-        return await _fetch_via_public_http_after_auth_failure(
-            url, max_tokens=max_tokens, http_client=http_client,
-        )
-
-    if _is_url_rejection_message(raw):
-        logger.warning(
-            "Red Hat Docs MCP returned URL-rejection content; "
-            "falling back to direct HTTP fetch: %s",
-            url,
-        )
-        return await fetch_redhat_doc_http(
-            url, max_tokens=max_tokens, http_client=http_client,
-        )
-
-    return _finalize_doc_result(raw, url, max_tokens)
-
-
-async def _fetch_via_public_http_after_auth_failure(
-    url: str,
-    max_tokens: int | None,
-    http_client: httpx.AsyncClient | None,
-) -> FetchDocResult:
-    """Attempt the unauthenticated public-HTML fetch after an MCP HTTP 401.
-
-    Announces the attempt before fetching (never claiming success), logs
-    provenance on success, and translates retrieval-only failures into a
-    credential-safe ``AnsibleKnowError`` with GA-server guidance. Raw
-    upstream exception text, bodies, headers, and session identifiers are
-    never embedded — only the exception type name and, when known, the
-    bounded HTTP status code.
-    """
-    logger.info(
-        "Red Hat Docs MCP endpoint returned HTTP 401 (authentication required); "
-        "attempting public docs.redhat.com HTML fallback. For reliable Red Hat "
-        "product docs, connect the GA MCP server — see README "
-        "'Red Hat product documentation' (GA migration guidance)"
-    )
-    try:
-        result = await fetch_redhat_doc_http(
-            url, max_tokens=max_tokens, http_client=http_client,
-        )
-    except _RedHatRetrievalError as exc:
+    except (_RedHatRetrievalError, httpx.HTTPError) as exc:
         raise _ga_guidance_error(exc) from exc
-    except httpx.HTTPError as exc:
-        raise _ga_guidance_error(exc) from exc
-
-    logger.info(
-        "docs.redhat.com page served via unauthenticated public-HTML fallback "
-        "(MCP endpoint requires OAuth); docs.redhat.com provenance"
-    )
-    return result
 
 
 def _ga_guidance_error(exc: Exception) -> AnsibleKnowError:
-    """Compose the credential-safe GA-server guidance error for a failed fallback."""
+    """Compose the credential-safe GA-server guidance error for a failed fetch."""
     if isinstance(exc, _RedHatRetrievalError) and exc.status_code is not None:
-        cause = f"public HTML retrieval also failed (HTTP {exc.status_code})"
+        cause = f"public HTML retrieval failed (HTTP {exc.status_code})"
     else:
-        cause = f"public HTML retrieval also failed ({type(exc).__name__})"
+        cause = f"public HTML retrieval failed ({type(exc).__name__})"
     return AnsibleKnowError(
-        f"Red Hat Docs MCP endpoint returned HTTP 401 (authentication required) "
-        f"and {cause}. {GA_SERVER_HINT}"
+        f"Could not retrieve the docs.redhat.com page: {cause}. {GA_SERVER_HINT}"
     )
-
-
-def _unwrap_mcp_result(raw: str) -> str:
-    """Unwrap a ``{"result": "<content>"}`` envelope if present.
-
-    The MCP server sometimes wraps its response in a JSON envelope with
-    the actual content as a string value under ``result``. This function
-    handles both the wrapped and direct cases.
-    """
-    if not raw.lstrip().startswith("{"):
-        return raw
-    try:
-        obj = json.loads(raw)
-    except (ValueError, json.JSONDecodeError):
-        return raw
-    if isinstance(obj, dict) and isinstance(obj.get("result"), str):
-        return obj["result"]
-    return raw

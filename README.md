@@ -335,23 +335,24 @@ url = https://galaxy.ansible.com/api/
 
 ## Red Hat product documentation
 
-`fetch_doc` for `docs.redhat.com` URLs is served by a **deprecated nested MCP
-client** that sends no credentials, so the Red Hat Documentation MCP server
-(`https://docs-mcp.api.redhat.com/mcp`) rejects it with HTTP 401. When that
-happens, ansible-know tries the three-stage fallback:
+`fetch_doc` for `docs.redhat.com` URLs fetches the page directly over
+**unauthenticated public HTTP** and converts the HTML to Markdown. The
+deprecated nested MCP client (and the `ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL`
+override) were **removed** in #301 — the GA Red Hat Documentation MCP
+endpoint requires OAuth, which the nested client never sent.
 
-1. **Nested MCP fetch** (deprecated, unauthenticated) — rejected with HTTP 401
-   by the GA endpoint.
-2. **Public-HTML fallback** — an unauthenticated HTTP fetch of the same
-   `docs.redhat.com` page, converted from HTML to Markdown. A log line records
-   the fallback. This path usually works, but it is *not guaranteed*: some
-   runtimes (datacenter/filtered egress) cannot reach `docs.redhat.com`
-   directly, and HTML conversion can lose fidelity versus native Markdown
-   (large `html-single` books in particular).
-3. **Actionable failure** — if public retrieval also fails, the error explains
-   the cause (the MCP endpoint requires OAuth), includes the failure summary
-   (HTTP status or exception type — never raw upstream text or credentials),
-   and shows how to connect the GA server directly.
+Behavior:
+
+1. **Public-HTML fetch** — an unauthenticated HTTP fetch of the
+   `docs.redhat.com` page, converted from HTML to Markdown, with soft-404
+   detection and `/html/` URL rewriting. This path usually works, but it is
+   *not guaranteed*: the site's CDN (Akamai) rejects some runtimes
+   (datacenter/filtered egress, non-browser TLS fingerprints), and HTML
+   conversion can lose fidelity versus native Markdown (large `html-single`
+   books in particular).
+2. **Actionable failure** — if public retrieval fails, the error explains
+   the cause (HTTP status or exception type — never raw upstream text or
+   credentials) and shows how to connect the GA server directly.
 
 `search_docs` with the `aap-2.5` / `aap-2.6` / `aap-2.7` sources searches
 **shipped local manifests** — they never touch the network and are unaffected.
@@ -369,9 +370,9 @@ and token refresh, and credentials are stored by the client — **no token env
 vars, exports, or pasting**.
 
 **Important:** connecting the GA server creates *separate* tools
-(`redhat_docs_search` / `redhat_docs_fetch`). It does **not** authenticate
-ansible-know's nested client or reroute its calls automatically; ask your
-agent to use the GA server's fetch tool for Red Hat pages.
+(`redhat_docs_search` / `redhat_docs_fetch`). It does **not** reroute
+ansible-know's `fetch_doc` automatically; ask your agent to use the GA
+server's fetch tool for Red Hat pages.
 
 **OpenCode:**
 
@@ -442,18 +443,23 @@ started](https://docs.redhat.com/en/documentation/mcp_server_for_red_hat_documen
 [VS Code MCP configuration reference](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration).
 
 Caveats: whether the GA server returns token counts comparable to ansible-know's
-`max_tokens` gating has not been established. The nested client's fetch does
-*not* inherit the GA server's hardening, and connecting it does not repair the
-auth-blocked `scripts/build_aap_manifests.py` rebuild path.
+`max_tokens` gating has not been established. The GA server's fetch tool is
+for ad-hoc page retrieval in your AI client — it is **not** part of the
+manifest rebuild: per the pinned decision
+(`docs/superpowers/specs/2026-12-03-aap-manifest-rebuild-decision.md`),
+`scripts/build_aap_manifests.py` regenerates the shipped AAP manifests from
+**browser-saved landing pages** (save each AAP landing page signed-out with
+"Save Page As", then pass the saved HTML files to the script).
 
-### Deprecation timeline
+### Removal note (#301)
 
-- **Now (0.14.0):** the nested MCP client is deprecated but still constructed;
-  `ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL` is deprecated but still honored (it does
-  not gain an auth header).
-- **Target 0.15/0.16 ([#301](https://github.com/leogallego/ansible-know-mcp/issues/301)):**
-  the nested client and the config constant are removed; `fetch_doc` keeps the
-  public-HTML fallback plus the GA-server guidance error permanently.
+- **0.14.0:** the nested MCP client was deprecated; the public-HTTP fetch and
+  GA-server guidance error shipped.
+- **Now:** the nested client, `SharedState.redhat_client`, and the
+  `ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL` override are removed. Setting the
+  environment variable logs a one-release warning instead of being honored.
+  `fetch_doc` keeps the public-HTTP fetch plus the GA-server guidance error
+  permanently.
 
 ## Configuration
 
@@ -468,7 +474,7 @@ auth-blocked `scripts/build_aap_manifests.py` rebuild path.
 | `ANSIBLE_KNOW_GALAXY_URL` | Galaxy API base URL | `https://galaxy.ansible.com` |
 | `ANSIBLE_KNOW_SKIP_UPDATE_CHECK` | Set to `1` to disable PyPI version check at startup | *(not set)* |
 | `ANSIBLE_KNOW_NO_PUBLIC_GALAXY` | Set to `1` to suppress auto-appending public Galaxy | *(not set)* |
-| `ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL` | **Deprecated** (nested MCP client, see "Red Hat product documentation"). Still honored through the deprecation window; removed with the client in #301. Does not gain an auth header | Built-in endpoint |
+| `ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL` | **Removed** (was the nested MCP client endpoint; the client was removed in #301). Setting it logs a one-release deprecation warning and has no effect | — |
 
 ## Upgrading
 
