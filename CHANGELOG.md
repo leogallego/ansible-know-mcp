@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `ansible_know.__version__` tracks the package version again — the constant had been frozen at `0.1.0` since early releases; it is now kept in sync with `pyproject.toml` by a drift-guard test (#302)
+
 ## [0.13.1] - 2026-12-03
 
 ### Changed
