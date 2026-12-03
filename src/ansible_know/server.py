@@ -517,7 +517,7 @@ async def _periodic_version_check(
 # --- Discovery tools (read-only) ---
 
 
-@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True, open_world_hint=False))
 async def search_modules(
     keyword: Annotated[
         str,
@@ -562,7 +562,7 @@ async def search_modules(
         return _tool_error(exc, "search_modules", namespace)
 
 
-@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True, open_world_hint=False))
 async def search_plugins(
     keyword: Annotated[
         str,
@@ -1009,7 +1009,7 @@ async def search_standalone_roles(
         return _tool_error(exc, "search_standalone_roles")
 
 
-@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True, open_world_hint=False))
 async def get_collection_manifest(
     collection_namespace: Annotated[str, "Collection namespace (e.g. 'netbox.netbox')"],
     collection_handle: Annotated[
@@ -1231,7 +1231,7 @@ async def ensure_collection(
 # --- Skill management tools ---
 
 
-@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True, open_world_hint=False))
 async def list_skills(
     collection: Annotated[
         str | None,
@@ -1267,7 +1267,7 @@ async def list_skills(
         return _tool_error(exc, "list_skills")
 
 
-@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True, open_world_hint=False))
 async def get_skill(
     skill_name: Annotated[
         str,
@@ -1807,7 +1807,11 @@ async def generate_collection_skills(
         return _tool_error(exc, "generate_collection_skills", collection_namespace)
 
 
-@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True, readOnlyHint=False, destructiveHint=True))
+@_mcp_tool(
+    annotations=ToolAnnotations(
+        idempotentHint=True, readOnlyHint=False, destructiveHint=True, open_world_hint=False
+    )
+)
 async def package_as_plugin(
     collection: Annotated[
         str,
@@ -1923,7 +1927,11 @@ async def package_as_plugin(
         return _tool_error(exc, "package_as_plugin")
 
 
-@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True, readOnlyHint=False, destructiveHint=True))
+@_mcp_tool(
+    annotations=ToolAnnotations(
+        idempotentHint=True, readOnlyHint=False, destructiveHint=True, open_world_hint=False
+    )
+)
 async def package_for_lola(
     collection: Annotated[
         str,
@@ -2014,7 +2022,11 @@ async def package_for_lola(
 _VALID_CACHE_SCOPES = {"galaxy", "docs"}
 
 
-@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True, readOnlyHint=False, destructiveHint=False))
+@_mcp_tool(
+    annotations=ToolAnnotations(
+        idempotentHint=True, readOnlyHint=False, destructiveHint=False, open_world_hint=False
+    )
+)
 async def clear_cache(
     scope: Annotated[
         str | None,

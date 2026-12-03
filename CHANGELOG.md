@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Tools now declare explicit MCP `openWorldHint` annotations (#261): the 14 network-reaching tools (Galaxy search/doc/role lookup and the doc/generate tools' automatic Galaxy fallbacks, Red Hat / ansible.com docs retrieval, `ansible-galaxy` installs) declare `openWorldHint: true`, and the 8 local-only tools (local ansible-doc search, collection manifest, skill listing/reading, packaging, cache clearing) declare `openWorldHint: false`. Previously the field was omitted everywhere, which the MCP protocol defaults to `true` — so clients could not recognize the local-only tools as closed-world.
+
 ### Removed
 
 - The nested Red Hat Documentation MCP client is gone (#301): `RedHatDocsClient`, `SharedState.redhat_client`, and the `ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL` endpoint override no longer exist. `fetch_doc` for `docs.redhat.com` now fetches pages directly over unauthenticated public HTTP (HTML → Markdown, soft-404 detection, `/html/` rewriting); when public retrieval fails, the error carries credential-safe GA-server connection guidance (exception type and HTTP status only). Setting the removed environment variable logs a one-release deprecation warning. Per the merged decision memo (`docs/superpowers/specs/2026-12-03-aap-manifest-rebuild-decision.md`), `scripts/build_aap_manifests.py` no longer uses MCP: landing pages are saved once per AAP version from a signed-out browser ("Save Page As") and the script parses each page's embedded `__NUXT_DATA__` devalue payload, with round-trip fidelity verified against the shipped manifests (fixture included). #301
