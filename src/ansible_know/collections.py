@@ -262,7 +262,15 @@ class CollectionManager:
             return dict(self._installed)
 
     def cleanup(self) -> None:
-        """Remove the temporary directory and reset tracked state."""
+        """Remove the temporary directory and reset tracked state.
+
+        Does **not** wait for in-flight installs: if an
+        ``ansible-galaxy`` subprocess is running against this manager,
+        deleting the directory here can race its writes (the pre-existing
+        eviction-path behavior, kept deliberately for
+        ``remove_session``/TTL/LRU). The shutdown path must use
+        :meth:`drain_and_cleanup` instead.
+        """
         with self._locks_lock:
             if self._tmp_dir is not None:
                 self._tmp_dir.cleanup()
@@ -301,6 +309,11 @@ class CollectionManager:
         After this returns the manager is closed: ``ensure_collection`` and
         ``_get_or_create_tmpdir`` raise :class:`CollectionInstallError`, so
         no post-shutdown work can recreate the temp directory. Idempotent.
+
+        Raises:
+            OSError: If deleting the temp directory fails (from
+                ``cleanup()``); propagates to the caller, which is
+                expected to isolate per session (``close_all()`` does).
         """
         with self._locks_lock:
             self._closed = True

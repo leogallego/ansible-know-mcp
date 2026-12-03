@@ -340,7 +340,7 @@ class TestSessionManager:
             assert not closer.is_alive(), "close_all should finish once the installer stops"
         assert closed.is_set()
         assert close_result["count"] == 1
-        assert os.path.isdir(tmp_path) is False, (
+        assert not os.path.isdir(tmp_path), (
             "temp dir must be deleted after the installer stopped writing"
         )
         assert cm._closed
