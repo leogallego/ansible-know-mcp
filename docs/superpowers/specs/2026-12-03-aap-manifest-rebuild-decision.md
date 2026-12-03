@@ -92,8 +92,10 @@ verification and a regression fixture are mandatory before implementation
 (same bar the plan set for structured `needs_auth` support). Must respect
 the site's usage terms; keep request volume trivial (3 fetches per build).
 
-**Verdict:** *preferred*, conditional on the §5 checklist confirming a
-stable public source.
+**Verdict:** *preferred* — **verified** on 2026-12-03 (see §6): the
+landing HTML embeds `categoryTitles` for all three AAP versions,
+reachable anonymously in a real browser. Implementation is pinned to a
+**browser-saved page** workflow (below); TLS impersonation is rejected.
 
 ### Option B — One-time export via the GA server through an authenticated client
 
@@ -134,26 +136,41 @@ option (a)).
 handling #300 rejected, and the endpoint's OAuth makes it impractical
 anyway. Mentioned only for completeness.
 
-## 4. Recommendation
+## 4. Decision (pinned 2026-12-03, after §6 verification)
 
-1. **Before writing #301 implementation code**, run the §5 checklist once
-   from a runtime that can reach `docs.redhat.com` (residential network /
-   VPN / CI runner with allowed egress).
-2. **If a stable public source is confirmed** → implement Option A in
-   #301: the script drops its `RedHatDocsClient` import, gains a
-   verified parser + fixture, and #301 proceeds as planned.
-3. **If not** → adopt Option C in #301 (freeze-and-retire + documented
-   manual regen via Option B), and note the rebuild story as an explicit
-   limitation in the release notes.
-4. Either way, #301 must also: keep or relocate
+**Option A with a browser-saved-page workflow.** #301 implements the
+rebuild as follows:
+
+1. **Data acquisition — human saves the page.** A maintainer opens each
+   AAP landing page (`2.5`, `2.6`, `2.7`) in any signed-out browser and
+   uses "Save Page As" (complete/HTML-only) into a scratch directory.
+   The script accepts saved-HTML file paths instead of fetching.
+   Rationale: zero new dependencies, zero bot-protection fighting,
+   immune to Akamai fingerprint changes, and the rebuild runs ~2×/year
+   by a developer — automation buys almost nothing. The know-mcp
+   **server never opens or embeds a browser**; this is a maintainer-run
+   build step only.
+2. **Parsing.** The script parses the SvelteKit **devalue**-serialized
+   state (`categoryTitles` tree with `{name, description, weight, url}`
+   entries) from the saved HTML. A small devalue parser is added with a
+   fixture built from one real saved page; round-trip fidelity is
+   verified against the current shipped manifests before switching all
+   three.
+3. **Rejected alternative — TLS/browser impersonation** (curl-impersonate,
+   UA spoofing): fragile against an actively fingerprinting CDN; not
+   acceptable for a repo whose posture is "no bot-fighting".
+4. **Optional dev-only alternative — headless Playwright** in the dev
+   dependency group, only if the maintainer later wants full scripting.
+   Not part of #301's initial scope.
+5. **If the devalue shape ever proves unstable**, fall back to Option C
+   (freeze-and-retire, manual regeneration via saved pages + hand
+   edits) — no other change to this plan.
+6. Either way, #301 must also: keep or relocate
    `_alternate_redhat_doc_url` / `_html_looks_soft_404`, drop
    `SharedState.redhat_client` + lifespan wiring, remove
    `ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL` (with the one-release set-env
    warning the spec already specifies), and delete the MCP-session tests
    and the live integration suite's MCP section.
-
-This keeps #301 unblocked in both branches of the verification outcome —
-the checklist determines *which* shape, not *whether*, removal happens.
 
 ## 5. Open verification checklist (one-time, network-capable runtime)
 
@@ -217,10 +234,11 @@ user-agent. Consequences for implementation:
   verify round-trip fidelity against one version before switching all
   three.
 
-**Net effect on the recommendation (§4):** unchanged — proceed with
-Option A, now with the fetch strategy pinned to a browser-context
-extraction and the parser pinned to devalue. Option C remains the floor
-if the devalue shape proves unstable.
+**Net effect on the recommendation (§4):** Option A is confirmed, with
+the workflow pinned to **browser-saved pages** (§4.1) — the server never
+runs or embeds a browser, and no bot-protection impersonation is
+attempted. Option C remains the fallback if the devalue shape proves
+unstable.
 
 ## 7. Open questions
 
