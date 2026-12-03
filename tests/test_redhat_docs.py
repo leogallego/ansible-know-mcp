@@ -940,28 +940,30 @@ class TestAuthFailureFallback:
 
     @pytest.mark.asyncio
     async def test_upstream_secret_material_never_leaks(self, caplog):
-        """Sentinels in headers, bodies, and the endpoint override never surface."""
+        """Sentinels in headers, bodies, and the endpoint override never surface.
+
+        Every sentinel is seeded into a location the failing fetch can
+        actually carry: the 401 response body, a response header, the
+        ``mcp-session-id`` header, the *request URL query* attached to the
+        response (which ``raise_for_status`` embeds in the raised
+        ``HTTPStatusError`` message), and the configured endpoint override.
+        """
         import logging
 
-        sentinel_headers = "SENTINEL-HEADER-VALUE"
+        sentinel_header = "SENTINEL-HEADER-VALUE"
         sentinel_body = "SENTINEL-BODY-VALUE"
         sentinel_session = "SENTINEL-SESSION-ID"
         sentinel_query = "SENTINEL-QUERY-VALUE"
+        leaked_request_url = (
+            f"https://docs-mcp.api.redhat.com/mcp?key={sentinel_query}"
+        )
+        sentinels = (sentinel_header, sentinel_body, sentinel_session,
+                     sentinel_query)
 
         nested = RedHatDocsClient(
-            mcp_url=f"https://docs-mcp.api.redhat.com/mcp?key={sentinel_query}",
+            mcp_url=leaked_request_url,
             http_client=AsyncMock(spec=httpx.AsyncClient),
         )
-        nested._http_client.post = AsyncMock(
-            return_value=httpx.Response(
-                401,
-                text=f'{{"error":"{sentinel_body}"}}',
-                headers={"mcp-session-id": sentinel_session},
-                request=httpx.Request("POST", "https://docs-mcp.api.redhat.com/mcp"),
-            )
-        )
-        nested._http_client.aclose = AsyncMock()
-
         mock_get_client = AsyncMock(spec=httpx.AsyncClient)
         mock_get_client.get = AsyncMock(
             return_value=_html_response(
@@ -969,18 +971,45 @@ class TestAuthFailureFallback:
             )
         )
 
+        # Phase 1 — prove the sentinels genuinely sit in leak-capable
+        # inputs: the raw fetch raises an HTTPStatusError whose message
+        # embeds the request URL (and thus the query sentinel).
+        nested._http_client.post = AsyncMock(
+            return_value=httpx.Response(
+                401,
+                text=f'{{"error":"{sentinel_body}"}}',
+                headers={
+                    "mcp-session-id": sentinel_session,
+                    "x-upstream-hint": sentinel_header,
+                },
+                request=httpx.Request("POST", leaked_request_url),
+            )
+        )
+        with pytest.raises(httpx.HTTPStatusError) as raw_exc:
+            await nested.fetch(self.RH_URL)
+        assert sentinel_query in str(raw_exc.value)
+
+        # Phase 2 — the full fallback path must not surface any of them.
+        nested._http_client.post = AsyncMock(
+            return_value=httpx.Response(
+                401,
+                text=f'{{"error":"{sentinel_body}"}}',
+                headers={
+                    "mcp-session-id": sentinel_session,
+                    "x-upstream-hint": sentinel_header,
+                },
+                request=httpx.Request("POST", leaked_request_url),
+            )
+        )
         with caplog.at_level(logging.DEBUG, logger="ansible_know"):
             with pytest.raises(AnsibleKnowError) as excinfo:
                 await fetch_redhat_doc(
                     self.RH_URL, client=nested, http_client=mock_get_client,
                 )
 
-        error_text = str(excinfo.value)
-        all_output = error_text + "\n" + caplog.text
-        for sentinel in (sentinel_headers, sentinel_body, sentinel_session,
-                         sentinel_query):
-            assert sentinel not in error_text
-            assert sentinel not in all_output
+        for sentinel in sentinels:
+            assert sentinel not in str(excinfo.value)
+            assert sentinel not in caplog.text
         await nested.close()
 
     @pytest.mark.asyncio
@@ -1001,15 +1030,19 @@ class TestAuthFailureFallback:
 
         assert result["title"] == "Install containerized Ansible Automation Platform"
         messages = [r.getMessage() for r in caplog.records]
-        attempts = [m for m in messages if "401" in m]
-        successes = [m for m in messages if "public HTML fallback" in m.lower()
-                     or "html fallback" in m.lower()]
-        assert attempts, "expected an INFO attempt record naming the 401"
+        attempts = [m for m in messages if "401" in m and "attempting" in m]
+        # 'served via' is unique to the success/provenance record — the
+        # attempt message deliberately never claims the fetch succeeded.
+        successes = [m for m in messages if "served via" in m]
+        assert len(attempts) == 1
         assert any("public" in m.lower() for m in attempts)
         assert any("README" in m or "GA" in m for m in attempts)
-        assert not any("success" in m.lower() for m in attempts)
-        assert successes, "expected a provenance/success record after the fetch"
+        assert not any("success" in m.lower() or "served via" in m
+                       for m in attempts)
+        assert len(successes) == 1, "expected exactly one success record"
         assert any("docs.redhat.com" in m for m in successes)
+        # The success record must come after the attempt record.
+        assert messages.index(successes[0]) > messages.index(attempts[0])
 
     @pytest.mark.asyncio
     async def test_no_success_log_when_fallback_fails(self, caplog):

@@ -376,19 +376,19 @@ agent to use the GA server's fetch tool for Red Hat pages.
 **OpenCode:**
 
 ```bash
-opencode mcp add red-hat-documentation --url docs-mcp.api.redhat.com/mcp
+opencode mcp add red-hat-documentation --url https://docs-mcp.api.redhat.com/mcp
 ```
 
-Remote servers use OAuth by default. Run `opencode mcp list` to check the
-connection; if it shows *needs authentication*, open OpenCode, run `/mcps`,
-select the server, and sign in (or run `opencode mcp auth
-red-hat-documentation`).
+Remote servers use OAuth by default and require an absolute URL. Run
+`opencode mcp list` to check the connection; if it shows *needs
+authentication*, open OpenCode, run `/mcps`, select the server, and sign in
+(or run `opencode mcp auth red-hat-documentation`).
 
 **Claude Code:**
 
 ```bash
 claude mcp add --transport http --scope user red-hat-documentation \
-  docs-mcp.api.redhat.com/mcp
+  https://docs-mcp.api.redhat.com/mcp
 claude mcp list   # verify; first use opens a Red Hat SSO browser window
 ```
 
@@ -396,7 +396,7 @@ claude mcp list   # verify; first use opens a Red Hat SSO browser window
 
 ```toml
 [mcp_servers.red-hat-documentation]
-url = "docs-mcp.api.redhat.com/mcp"
+url = "https://docs-mcp.api.redhat.com/mcp"
 scopes = ["offline_access", "api.graphql"]
 ```
 
@@ -411,20 +411,39 @@ terminal.
   "mcpServers": {
     "red-hat-documentation": {
       "type": "streamable-http",
-      "url": "docs-mcp.api.redhat.com/mcp"
+      "url": "https://docs-mcp.api.redhat.com/mcp"
     }
   }
 }
 ```
 
 **VS Code:** tools palette → *MCP: Add Server…* → *HTTP (HTTP or
-Server-Sent Events)* → enter `docs-mcp.api.redhat.com/mcp` as the URL and
-`red-hat-documentation` as the server ID; the generated `mcp.json` matches the
-shape above.
+Server-Sent Events)* → enter the URL below as the Server URL and
+`red-hat-documentation` as the Server ID. VS Code generates an editor-managed
+`mcp.json` (workspace `.vscode/mcp.json`, or the user-profile file via
+*MCP: Open User Configuration*) with a different shape than Cursor — note
+`"servers"` and `"type": "http"`:
 
-Authoritative setup guides (per-client procedures and SSO behavior):
-[Red Hat Documentation MCP server — Get started](https://docs.redhat.com/en/documentation/mcp_server_for_red_hat_documentation/current)
-and [OpenCode MCP servers](https://opencode.ai/v2/docs/mcp-servers/).
+```json
+{
+  "servers": {
+    "red-hat-documentation": {
+      "type": "http",
+      "url": "https://docs-mcp.api.redhat.com/mcp"
+    }
+  }
+}
+```
+
+> Red Hat's official guides sometimes abbreviate the endpoint without the
+> `https://` scheme; the full URL above is the form clients accept
+> (OpenCode explicitly requires an absolute URL).
+
+Authoritative setup guides (per-client procedures, configuration schemas, and
+SSO behavior): [Red Hat Documentation MCP server — Get
+started](https://docs.redhat.com/en/documentation/mcp_server_for_red_hat_documentation/current),
+[OpenCode MCP servers](https://opencode.ai/v2/docs/mcp-servers/), and
+[VS Code MCP configuration reference](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration).
 
 Caveats: whether the GA server returns token counts comparable to ansible-know's
 `max_tokens` gating has not been established. The nested client's fetch does
