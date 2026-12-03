@@ -9,6 +9,7 @@ stay visible.
 
 from __future__ import annotations
 
+import contextlib
 import json
 
 import httpx
@@ -138,15 +139,19 @@ class TestRealEmitterConsumerContract:
     """
 
     @staticmethod
-    def _client(base_url: str, discovery: dict, call_exc: Exception):
+    @contextlib.asynccontextmanager
+    async def _client(base_url: str, discovery: dict, call_exc: Exception):
+        """Yield a real GalaxyClient; close the injected HTTP client.
+
+        Galaxy clients deliberately do not close caller-owned HTTP
+        clients, so the test owns its lifecycle (4th review, finding 4).
+        """
         from ansible_know.galaxy import GalaxyClient
 
-        return GalaxyClient(
-            base_url=base_url,
-            http_client=httpx.AsyncClient(
-                transport=_mock_transport(discovery, call_exc)
-            ),
-        )
+        async with httpx.AsyncClient(
+            transport=_mock_transport(discovery, call_exc)
+        ) as http:
+            yield GalaxyClient(base_url=base_url, http_client=http)
 
     @pytest.mark.asyncio
     async def test_post_discovery_read_timeout_classifies(self):
@@ -179,18 +184,17 @@ class TestRealEmitterConsumerContract:
     async def test_v1_post_discovery_read_timeout_classifies(self):
         from ansible_know.galaxy_v1 import GalaxyV1Client
 
-        client = GalaxyV1Client(
-            base_url="https://galaxy.test/api",
-            http_client=httpx.AsyncClient(
-                transport=_mock_transport(
-                    {"available_versions": {"v1": "v1/"}},
-                    httpx.ReadTimeout("peer closed"),
-                )
-            ),
-        )
-        async with client:
-            with pytest.raises(GalaxyError) as excinfo:
-                await client.search_roles("network")
+        async with httpx.AsyncClient(
+            transport=_mock_transport(
+                {"available_versions": {"v1": "v1/"}},
+                httpx.ReadTimeout("peer closed"),
+            )
+        ) as http:
+            async with GalaxyV1Client(
+                base_url="https://galaxy.test/api", http_client=http,
+            ) as client:
+                with pytest.raises(GalaxyError) as excinfo:
+                    await client.search_roles("network")
         assert "Last request error: ReadTimeout." in str(excinfo.value)
         assert _classify_timeout(excinfo) == "ReadTimeout"
 
@@ -202,15 +206,14 @@ class TestRealEmitterConsumerContract:
         def always_timeout(request: httpx.Request) -> httpx.Response:
             raise httpx.ReadTimeout("peer closed")
 
-        client = GalaxyV1Client(
-            base_url="https://galaxy.test/api",
-            http_client=httpx.AsyncClient(
-                transport=httpx.MockTransport(always_timeout)
-            ),
-        )
-        async with client:
-            with pytest.raises(GalaxyError) as excinfo:
-                await client.search_roles("network")
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(always_timeout)
+        ) as http:
+            async with GalaxyV1Client(
+                base_url="https://galaxy.test/api", http_client=http,
+            ) as client:
+                with pytest.raises(GalaxyError) as excinfo:
+                    await client.search_roles("network")
         assert "Last request error: ReadTimeout." in str(excinfo.value)
         assert _classify_timeout(excinfo) == "ReadTimeout"
 
@@ -231,22 +234,24 @@ class TestRealEmitterConsumerContract:
 
         config = GalaxyServerConfig(name="public", url="https://galaxy.test/api")
 
-        def factory(server, http_client=None):
-            return GalaxyClient(
-                base_url=server.url,
-                http_client=httpx.AsyncClient(
-                    transport=_mock_transport(
-                        {"available_versions": {"v3": "v3/"}},
-                        httpx.ReadTimeout("peer closed"),
-                    )
-                ),
-                server_name=server.name,
+        async with httpx.AsyncClient(
+            transport=_mock_transport(
+                {"available_versions": {"v3": "v3/"}},
+                httpx.ReadTimeout("peer closed"),
             )
+        ) as http:
 
-        with pytest.raises(GalaxyError) as excinfo:
-            await search_galaxy_collections(
-                query="network", galaxy_servers=[config], client_factory=factory,
-            )
+            def factory(server, http_client=None):
+                return GalaxyClient(
+                    base_url=server.url,
+                    http_client=http,
+                    server_name=server.name,
+                )
+
+            with pytest.raises(GalaxyError) as excinfo:
+                await search_galaxy_collections(
+                    query="network", galaxy_servers=[config], client_factory=factory,
+                )
         aggregated = str(excinfo.value)
         assert "All Galaxy servers failed" in aggregated
         assert "Last request error: ReadTimeout." in aggregated

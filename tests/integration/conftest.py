@@ -19,9 +19,9 @@ Policy (tightened per the two #298 reviews):
   any *other* httpx transport/timeout error (``PoolTimeout``,
   ``ConnectError``, ``ReadError``, …), the test fails even when a
   wrapper message contains timeout text — the product translates all
-  ``TimeoutException``\ s to "Galaxy connection timed out" (other
-  request errors to "Galaxy connection error: ``<Type>``"), so wrapper
-  text alone cannot be trusted (2nd review, finding 4).
+  ``httpx.TimeoutException`` types to "Galaxy connection timed out"
+  (other request errors to "Galaxy connection error: ``<Type>``"), so
+  wrapper text alone cannot be trusted (2nd review, finding 4).
 - Wrapper exceptions (``GalaxyError``, fastmcp's ``ToolError``) whose
   translation erases the original type are matched only via the typed
   provenance marker emitted by ``galaxy.py``
