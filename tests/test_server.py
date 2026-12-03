@@ -1144,8 +1144,17 @@ class TestMissingCollectionHints:
         assert "ensure_collection" not in result["error"]
 
     @pytest.mark.asyncio
-    async def test_no_hint_for_unrelated_errors(self, mock_ansible_doc):
-        from ansible_know.errors import AnsibleDocError
+    async def test_no_hint_for_unrelated_errors(self, mock_ansible_doc, monkeypatch):
+        from ansible_know.errors import AnsibleDocError, GalaxyError
+
+        # The Galaxy fallback would otherwise make a real network call
+        # to galaxy.ansible.com; the error path swallows connection
+        # failures, so the leak was invisible without a socket guard
+        # (#295). Patch at the same seam as the neighboring tests.
+        monkeypatch.setattr(
+            "ansible_know.galaxy.GalaxyClient.fetch_module_doc",
+            AsyncMock(side_effect=GalaxyError("unreachable (test)")),
+        )
         mock_ansible_doc.side_effect = AnsibleDocError("Some unrelated error")
         from ansible_know.server import get_module_doc
         result = await get_module_doc("ansible.builtin.copy")
@@ -1692,8 +1701,10 @@ class TestIsStable:
 
 class TestCheckPypiVersion:
     @pytest.mark.asyncio
-    async def test_returns_version_info_when_outdated(self):
+    async def test_returns_version_info_when_outdated(self, monkeypatch):
         from ansible_know.server import _check_pypi_version
+
+        monkeypatch.delenv("ANSIBLE_KNOW_SKIP_UPDATE_CHECK", raising=False)
 
         mock_resp = MagicMock()
         mock_resp.json.return_value = {"info": {"version": "99.0.0"}}
@@ -1707,10 +1718,13 @@ class TestCheckPypiVersion:
         assert result["latest"] == "99.0.0"
         assert result["outdated"] is True
         assert "upgrade_command" in result
+        mock_client.get.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_returns_not_outdated_when_current(self):
+    async def test_returns_not_outdated_when_current(self, monkeypatch):
         from ansible_know.server import _VERSION, _check_pypi_version
+
+        monkeypatch.delenv("ANSIBLE_KNOW_SKIP_UPDATE_CHECK", raising=False)
 
         mock_resp = MagicMock()
         mock_resp.json.return_value = {"info": {"version": _VERSION}}
@@ -1722,16 +1736,22 @@ class TestCheckPypiVersion:
         result = await _check_pypi_version(mock_client)
         assert result is not None
         assert result["outdated"] is False
+        mock_client.get.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_returns_none_on_network_error(self):
+    async def test_returns_none_on_network_error(self, monkeypatch):
         from ansible_know.server import _check_pypi_version
 
+        # Must actually exercise the fetch: without delenv, the conftest
+        # default makes this return before the client is awaited
+        # (#298 review).
+        monkeypatch.delenv("ANSIBLE_KNOW_SKIP_UPDATE_CHECK", raising=False)
         mock_client = AsyncMock()
         mock_client.get.side_effect = httpx.ConnectError("no network")
 
         result = await _check_pypi_version(mock_client)
         assert result is None
+        mock_client.get.assert_awaited_once()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("value", ["1", "true", "yes"])
@@ -1745,8 +1765,10 @@ class TestCheckPypiVersion:
         mock_client.get.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_returns_none_on_empty_version(self):
+    async def test_returns_none_on_empty_version(self, monkeypatch):
         from ansible_know.server import _check_pypi_version
+
+        monkeypatch.delenv("ANSIBLE_KNOW_SKIP_UPDATE_CHECK", raising=False)
 
         mock_resp = MagicMock()
         mock_resp.json.return_value = {"info": {"version": ""}}
@@ -1759,8 +1781,10 @@ class TestCheckPypiVersion:
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_ignores_prerelease_from_pypi(self):
+    async def test_ignores_prerelease_from_pypi(self, monkeypatch):
         from ansible_know.server import _check_pypi_version
+
+        monkeypatch.delenv("ANSIBLE_KNOW_SKIP_UPDATE_CHECK", raising=False)
 
         mock_resp = MagicMock()
         mock_resp.json.return_value = {"info": {"version": "0.4.0rc1"}}

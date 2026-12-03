@@ -18,7 +18,7 @@ import httpx
 
 from ansible_know.cache import BoundedCache
 from ansible_know.config import CACHE_DIR, GALAXY_BASE_URL
-from ansible_know.errors import GalaxyError
+from ansible_know.errors import GalaxyError, request_error_provenance
 
 if TYPE_CHECKING:
     from ansible_know.galaxy_config import GalaxyServerConfig
@@ -344,6 +344,13 @@ class GalaxyClient:
             n_url = self._base
             data: dict[str, Any] | None = None
             got_auth_error = False
+            # Provenance of the FINAL discovery attempt only (#298
+            # review): an earlier attempt's failure must not masquerade
+            # as the cause when a later attempt failed differently.
+            # Records the exception TYPE, never its text — exception
+            # messages can embed credentials (header values, URLs with
+            # embedded tokens) and reach client-visible errors.
+            last_attempt_error: str | None = None
 
             try:
                 resp = await client.get(n_url, **kwargs)
@@ -355,12 +362,16 @@ class GalaxyClient:
                 logger.debug("Discovery probe %s returned HTTP %s", n_url, exc.response.status_code)
                 if exc.response.status_code in (401, 403):
                     got_auth_error = True
+                else:
+                    last_attempt_error = f"HTTP {exc.response.status_code}"
             except (httpx.RequestError, ValueError) as exc:
                 logger.debug("Discovery probe %s failed: %s", n_url, exc)
+                last_attempt_error = type(exc).__name__
 
             if data is None or "available_versions" not in data:
                 if not n_url.rstrip("/").endswith("/api"):
                     n_url = n_url.rstrip("/") + "/api"
+                    last_attempt_error = None
                     try:
                         resp = await client.get(n_url, **kwargs)
                         resp.raise_for_status()
@@ -371,9 +382,12 @@ class GalaxyClient:
                         logger.debug("Discovery probe %s returned HTTP %s", n_url, exc.response.status_code)
                         if exc.response.status_code in (401, 403):
                             got_auth_error = True
+                        else:
+                            last_attempt_error = f"HTTP {exc.response.status_code}"
                         data = None
                     except (httpx.RequestError, ValueError) as exc:
                         logger.debug("Discovery probe %s failed: %s", n_url, exc)
+                        last_attempt_error = type(exc).__name__
                         data = None
 
             server_label = self.server_name or "default"
@@ -386,12 +400,15 @@ class GalaxyClient:
                         f"(HTTP 401/403). "
                         f"Check token/credentials in ansible.cfg."
                     )
-                raise GalaxyError(
+                message = (
                     f"Could not discover Galaxy API root for server "
                     f"'{server_label}' — "
                     f"no 'available_versions' found. "
                     f"Verify the server URL in ansible.cfg."
                 )
+                if last_attempt_error:
+                    message += f" Last request error: {last_attempt_error}."
+                raise GalaxyError(message)
 
             versions = data["available_versions"]
             if "v3" not in versions:
@@ -484,7 +501,14 @@ class GalaxyClient:
         try:
             return await self._api_get(path, params=params, timeout=timeout)
         except httpx.TimeoutException as exc:
-            raise GalaxyError("Galaxy connection timed out") from exc
+            # Typed provenance survives MCP aggregation/serialization
+            # (which destroys the exception chain), letting the advisory
+            # soft-skip classifier recognize genuine upstream timeouts
+            # after successful discovery (#298 review round 3). Type name
+            # only — never str(exc), which can embed credentials.
+            raise GalaxyError(
+                f"Galaxy connection timed out. {request_error_provenance(exc)}"
+            ) from exc
         except httpx.RequestError as exc:
             raise GalaxyError(f"Galaxy connection error: {type(exc).__name__}") from exc
 

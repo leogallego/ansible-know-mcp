@@ -62,6 +62,18 @@ class InvalidHandleError(AnsibleKnowError):
 _MISSING_COLLECTION_PATTERNS = ("has no attribute", "was not found", "could not be found")
 
 
+def request_error_provenance(exc: BaseException) -> str:
+    """Typed, credential-safe provenance suffix for GalaxyError messages.
+
+    Records only the exception *type* name — exception messages can embed
+    credentials (header values, URLs with embedded tokens) and must never
+    reach client-visible errors (#298 review). The format is a contract
+    with the advisory-network soft-skip classifier in
+    ``tests/integration/conftest.py`` (``Last request error: <Type>.``).
+    """
+    return f"Last request error: {type(exc).__name__}."
+
+
 def collection_hint(namespace: str) -> str:
     return (
         f" Collection '{namespace}' not installed locally. "

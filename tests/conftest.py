@@ -1,8 +1,15 @@
 """Shared test fixtures."""
 
 import json
+import os
+import socket
 
 import pytest
+
+# The unit suite must be hermetic (#295): the server's PyPI update check
+# runs during lifespan and would otherwise make a real pypi.org call in
+# every test that spins up the MCP server.
+os.environ.setdefault("ANSIBLE_KNOW_SKIP_UPDATE_CHECK", "1")
 
 
 def pytest_addoption(parser):
@@ -455,3 +462,65 @@ def sample_plugin_list_json():
 @pytest.fixture
 def sample_docs_blob_with_plugins():
     return SAMPLE_DOCS_BLOB_WITH_PLUGINS
+
+
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+
+
+@pytest.fixture(autouse=True)
+def _no_external_dns(request, monkeypatch):
+    """Fail any unit test that resolves an external hostname (#295).
+
+    The unit suite must be hermetic. Integration tests (which carry the
+    ``integration`` marker, including every ``network`` test) are
+    exempt. Loopback names still resolve so in-process servers on
+    127.0.0.1 keep working.
+
+    Enforcement is two-layered (#298 review):
+
+    1. The resolution attempt is **recorded and aborted** — raising
+       inside ``getaddrinfo`` prevents the actual dial. AnyIO may pass
+       the host as ``bytes``, so both forms are normalized first.
+    2. Because the product's error paths catch broad exceptions and
+       could swallow the in-call AssertionError, the recorded attempts
+       are re-checked in **teardown** — outside the product's exception
+       boundary — so the test cannot pass once a leak happened.
+
+    Known residual limitation (accepted, #298 review finding 8): a test
+    dialing a *numeric IP* directly (no DNS) bypasses this guard. No
+    such path exists in the suite; a full network sandbox is out of
+    scope here.
+    """
+    if request.node.get_closest_marker("integration"):
+        # Exempt; still yield so the generator contract holds.
+        yield
+        return
+
+    real_getaddrinfo = socket.getaddrinfo
+    attempts: list[str] = []
+
+    def guarded_getaddrinfo(host, *args, **kwargs):
+        # AnyIO passes encoded bytes hosts — normalize before checking.
+        if isinstance(host, (bytes, bytearray)):
+            name = bytes(host).decode("ascii", errors="replace")
+        else:
+            name = host
+        if isinstance(name, str) and name.lower() not in _LOOPBACK_HOSTS:
+            attempts.append(name)
+            raise AssertionError(
+                f"unit test resolved external host {name!r} — the unit "
+                "suite must not touch the network (#295). Mock the HTTP "
+                "seam instead."
+            )
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", guarded_getaddrinfo)
+    yield
+
+    if attempts:
+        pytest.fail(
+            f"unit test resolved external host(s) {sorted(set(attempts))!r} "
+            "— the unit suite must not touch the network (#295). Mock "
+            "the HTTP seam instead.",
+            pytrace=False,
+        )
