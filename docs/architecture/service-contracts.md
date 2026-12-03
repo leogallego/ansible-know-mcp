@@ -258,6 +258,12 @@ layer and `_ReadmeParser` in `readme_parser.py` are the other classes.)
   Prefer injecting the lifespan ``httpx.AsyncClient`` (shared transport);
   ``close()`` only closes an owned fallback client. It is a transport
   client, not a data cache — `clear_cache` does not touch it.
+  **Deprecated (#300):** it sends no ``Authorization`` header, so the GA
+  endpoint rejects it with HTTP 401; ``fetch_redhat_doc`` then falls back to
+  the unauthenticated public-HTML fetch (same module) and, on retrieval
+  failure, returns fixed GA-server guidance. HTTP 401 (typed status code
+  only) is the sole auth trigger. Removal is tracked in #301; ownership and
+  layer placement are unchanged until then.
 
 ### Violations
 

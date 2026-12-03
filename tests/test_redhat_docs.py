@@ -12,6 +12,7 @@ import pytest
 from ansible_know.errors import AnsibleKnowError
 from ansible_know.redhat_docs import (
     RedHatDocsClient,
+    _is_auth_failure,
     fetch_redhat_doc,
     fetch_redhat_doc_http,
     html_to_markdown,
@@ -669,6 +670,439 @@ class TestFetchRedhatDocFallback:
         second_url = mock_http.get.await_args_list[1].args[0]
         assert "/html/" not in second_url
         assert "install-proc_installing_containerized_aap" in second_url
+
+
+class TestIsAuthFailure:
+    """Typed HTTP 401 is the only auth trigger (Phase 1 of #300).
+
+    Bare 403 (even with a WWW-Authenticate: Bearer challenge), other
+    statuses, transport errors, and error *strings* must not acquire the
+    auth-fallback behavior.
+    """
+
+    @staticmethod
+    def _status_error(status_code: int, headers: dict | None = None) -> httpx.HTTPStatusError:
+        request = httpx.Request("POST", "https://docs-mcp.api.redhat.com/mcp")
+        response = httpx.Response(status_code, headers=headers or {}, request=request)
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            return exc
+        raise AssertionError(f"HTTP {status_code} did not raise HTTPStatusError")
+
+    def test_true_for_typed_401(self):
+        assert _is_auth_failure(self._status_error(401))
+
+    def test_false_for_bare_403(self):
+        assert not _is_auth_failure(self._status_error(403))
+
+    def test_false_for_challenged_403(self):
+        """Deferred per plan: challenged-403 is NOT an auth trigger in Phase 1."""
+        assert not _is_auth_failure(
+            self._status_error(403, {"WWW-Authenticate": 'Bearer realm="docs"'})
+        )
+
+    @pytest.mark.parametrize("status", [400, 404, 429, 500, 503])
+    def test_false_for_other_statuses(self, status):
+        assert not _is_auth_failure(self._status_error(status))
+
+    def test_false_for_transport_error(self):
+        assert not _is_auth_failure(httpx.ConnectError("connection refused"))
+
+    def test_false_for_timeout(self):
+        assert not _is_auth_failure(httpx.ReadTimeout("timed out"))
+
+    def test_false_for_string_only_auth_signal(self):
+        """A string containing 401/needs_auth is not a typed auth signal."""
+        assert not _is_auth_failure(AnsibleKnowError("HTTP 401 needs_auth"))
+
+    def test_false_for_session_expiry_exhaustion(self):
+        assert not _is_auth_failure(
+            AnsibleKnowError("Red Hat Docs MCP fetch failed after 3 retries")
+        )
+
+
+class TestAuthFailureFallback:
+    """MCP HTTP 401 → public-HTML fallback → GA-server guidance (#300)."""
+
+    RH_URL = (
+        "https://docs.redhat.com/en/documentation/"
+        "red_hat_ansible_automation_platform/2.7/html/"
+        "install-proc_installing_containerized_aap"
+    )
+    ARTICLE_HTML = """
+    <article>
+      <h1>Install containerized Ansible Automation Platform</h1>
+      <p>Run the install playbook after preparing the host.</p>
+      <h2>Legal Notice</h2>
+      <p>Copyright boilerplate.</p>
+    </article>
+    """
+    REWRITTEN_URL = (
+        "https://docs.redhat.com/en/documentation/"
+        "red_hat_ansible_automation_platform/2.7/"
+        "install-proc_installing_containerized_aap"
+    )
+
+    @staticmethod
+    def _nested_client_returning(
+        status_code: int, **resp_kwargs,
+    ) -> tuple[RedHatDocsClient, AsyncMock]:
+        """Nested client whose initialize POST returns the given status.
+
+        Returns ``(client, http_mock)`` so tests can assert POST counts on
+        the underlying transport.
+        """
+        mock_http = AsyncMock(spec=httpx.AsyncClient)
+        mock_http.post = AsyncMock(
+            return_value=httpx.Response(
+                status_code,
+                text=resp_kwargs.get("text", ""),
+                headers=resp_kwargs.get("headers", {}),
+                request=httpx.Request("POST", "https://docs-mcp.api.redhat.com/mcp"),
+            )
+        )
+        mock_http.aclose = AsyncMock()
+        return RedHatDocsClient(http_client=mock_http), mock_http
+
+    @pytest.mark.asyncio
+    async def test_connect_401_falls_back_to_public_http(self):
+        """Initialize returns 401 → one public-HTML fallback, full mocked flow."""
+        nested, nested_http = self._nested_client_returning(401, text='{"error":"unauthorized"}')
+        mock_get_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_get_client.get = AsyncMock(
+            return_value=_html_response(self.ARTICLE_HTML, url=self.REWRITTEN_URL)
+        )
+
+        result = await fetch_redhat_doc(
+            self.RH_URL, client=nested, http_client=mock_get_client,
+        )
+
+        assert set(result.keys()) == {"content", "title", "tokens", "source_url"}
+        assert result["title"] == "Install containerized Ansible Automation Platform"
+        assert "Run the install playbook" in result["content"]
+        assert "Legal Notice" not in result["content"]
+        assert result["tokens"] > 0
+        assert result["source_url"] == self.REWRITTEN_URL
+        # No MCP retry loop: exactly one POST (the initialize attempt).
+        assert nested_http.post.await_count == 1
+        # The public GET carried no auth/OAuth or session headers.
+        get_kwargs = mock_get_client.get.await_args.kwargs
+        sent_headers = get_kwargs.get("headers", {})
+        assert "Authorization" not in sent_headers
+        assert "mcp-session-id" not in sent_headers
+        await nested.close()
+
+    @pytest.mark.asyncio
+    async def test_tool_call_401_mid_session_falls_back(self):
+        """initialize/initialized succeed but tools/call returns 401 → fallback."""
+        mock_http = AsyncMock(spec=httpx.AsyncClient)
+        unauthorized = httpx.Response(
+            401,
+            text="unauthorized",
+            request=httpx.Request("POST", "https://docs-mcp.api.redhat.com/mcp"),
+        )
+        mock_http.post = AsyncMock(side_effect=[
+            _make_init_response("session-1"),
+            _make_notification_response("session-1"),
+            unauthorized,
+        ])
+        mock_http.aclose = AsyncMock()
+        mock_get_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_get_client.get = AsyncMock(
+            return_value=_html_response(self.ARTICLE_HTML, url=self.RH_URL)
+        )
+
+        nested = RedHatDocsClient(http_client=mock_http)
+        result = await fetch_redhat_doc(
+            self.RH_URL, client=nested, http_client=mock_get_client,
+        )
+
+        assert result["title"] == "Install containerized Ansible Automation Platform"
+        assert mock_http.post.await_count == 3  # init + notification + tools/call
+        await nested.close()
+
+    @pytest.mark.asyncio
+    async def test_auth_fallback_propagates_url_max_tokens_and_http_client(self):
+        """Fallback receives the original url, max_tokens, and injected client."""
+        nested, _ = self._nested_client_returning(401)
+        fallback_result = {
+            "content": "# Guide\n\nBody.",
+            "title": "Guide",
+            "tokens": 3,
+            "source_url": self.RH_URL,
+        }
+        injected = AsyncMock(spec=httpx.AsyncClient)
+        with patch(
+            "ansible_know.redhat_docs.fetch_redhat_doc_http",
+            new_callable=AsyncMock,
+            return_value=fallback_result,
+        ) as mock_http:
+            result = await fetch_redhat_doc(
+                self.RH_URL, max_tokens=500, client=nested, http_client=injected,
+            )
+
+        assert result == fallback_result
+        mock_http.assert_awaited_once_with(
+            self.RH_URL, max_tokens=500, http_client=injected,
+        )
+
+    @pytest.mark.asyncio
+    async def test_auth_fallback_forwards_max_tokens_to_public_doc(self):
+        """Token-budget rejection still names max_tokens — never mislabeled auth."""
+        # A real (mocked) HTML document large enough to exceed max_tokens=1.
+        big_html = (
+            "<article><h1>Long guide</h1><p>" + "word " * 500 + "</p></article>"
+        )
+        nested, _ = self._nested_client_returning(401)
+        mock_get_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_get_client.get = AsyncMock(
+            return_value=_html_response(big_html, url=self.RH_URL)
+        )
+
+        with pytest.raises(AnsibleKnowError) as excinfo:
+            await fetch_redhat_doc(
+                self.RH_URL, max_tokens=1, client=nested, http_client=mock_get_client,
+            )
+
+        msg = str(excinfo.value)
+        assert "max_tokens=1" in msg
+        assert "Fetch without max_tokens" in msg
+        # Must not be mislabeled as an authentication failure.
+        assert "401" not in msg
+        assert "docs-mcp.api.redhat.com" not in msg
+
+    @pytest.mark.asyncio
+    async def test_auth_fallback_landing_page_error_unchanged(self):
+        """A JSON landing page served over public HTTP keeps its finalization error."""
+        landing_html = _html_response(
+            '{"product": "Red Hat Ansible Automation Platform"}',
+            url=self.RH_URL,
+        )
+        nested, _ = self._nested_client_returning(401)
+        mock_get_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_get_client.get = AsyncMock(return_value=landing_html)
+
+        with pytest.raises(AnsibleKnowError, match="landing page"):
+            await fetch_redhat_doc(
+                self.RH_URL, client=nested, http_client=mock_get_client,
+            )
+
+    @pytest.mark.asyncio
+    async def test_both_paths_fail_http_403_gives_ga_guidance(self):
+        """401 → public HTTP 403 → actionable GA guidance, no success log."""
+        nested, _ = self._nested_client_returning(401)
+        mock_get_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_get_client.get = AsyncMock(
+            return_value=_html_response("<html><h1>denied</h1></html>",
+                                        url=self.RH_URL, status_code=403)
+        )
+
+        with pytest.raises(AnsibleKnowError) as excinfo:
+            await fetch_redhat_doc(
+                self.RH_URL, client=nested, http_client=mock_get_client,
+            )
+
+        msg = str(excinfo.value)
+        assert "401" in msg
+        assert "HTTP 403" in msg
+        assert "https://docs-mcp.api.redhat.com/mcp" in msg
+        assert "opencode mcp add redhat-docs" in msg
+        assert "does not authenticate" in msg
+        assert "search_docs" in msg
+
+    @pytest.mark.asyncio
+    async def test_both_paths_fail_connection_error_gives_ga_guidance(self):
+        """Connection/timeout failure of the fallback yields type-safe guidance."""
+        nested, _ = self._nested_client_returning(401)
+        mock_get_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_get_client.get = AsyncMock(side_effect=httpx.ConnectError("refused"))
+
+        with pytest.raises(AnsibleKnowError) as excinfo:
+            await fetch_redhat_doc(
+                self.RH_URL, client=nested, http_client=mock_get_client,
+            )
+
+        msg = str(excinfo.value)
+        assert "ConnectError" in msg
+        assert "https://docs-mcp.api.redhat.com/mcp" in msg
+        # Raw exception text must not leak into the guidance.
+        assert "refused" not in msg
+
+    @pytest.mark.asyncio
+    async def test_unexpected_exception_propagates(self):
+        """Programming errors are not converted into auth-required errors."""
+        nested = AsyncMock()
+        nested.fetch = AsyncMock(side_effect=TypeError("boom"))
+
+        with pytest.raises(TypeError, match="boom"):
+            await fetch_redhat_doc(self.RH_URL, client=nested)
+
+    @pytest.mark.asyncio
+    async def test_upstream_secret_material_never_leaks(self, caplog):
+        """Sentinels in headers, bodies, and the endpoint override never surface.
+
+        Every sentinel is seeded into a location the failing fetch can
+        actually carry: the 401 response body, a response header, the
+        ``mcp-session-id`` header, the *request URL query* attached to the
+        response (which ``raise_for_status`` embeds in the raised
+        ``HTTPStatusError`` message), the configured endpoint override, and
+        the fallback's transport-error message (which the guidance
+        composer receives).
+        """
+        import logging
+
+        sentinel_header = "SENTINEL-HEADER-VALUE"
+        sentinel_body = "SENTINEL-BODY-VALUE"
+        sentinel_session = "SENTINEL-SESSION-ID"
+        sentinel_query = "SENTINEL-QUERY-VALUE"
+        # Seed the *fallback* failure too: the guidance composer receives
+        # this transport error, so a mutation embedding its raw text must
+        # be caught here as well.
+        sentinel_fallback = "SENTINEL-FALLBACK-VALUE"
+        leaked_request_url = (
+            f"https://docs-mcp.api.redhat.com/mcp?key={sentinel_query}"
+        )
+        sentinels = (sentinel_header, sentinel_body, sentinel_session,
+                     sentinel_query, sentinel_fallback)
+
+        nested = RedHatDocsClient(
+            mcp_url=leaked_request_url,
+            http_client=AsyncMock(spec=httpx.AsyncClient),
+        )
+        mock_get_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_get_client.get = AsyncMock(
+            side_effect=httpx.ConnectError(
+                f"connection refused: {sentinel_fallback}"
+            )
+        )
+
+        # Phase 1 — prove the sentinels genuinely sit in leak-capable
+        # inputs: the raw fetch raises an HTTPStatusError whose message
+        # embeds the request URL (and thus the query sentinel).
+        nested._http_client.post = AsyncMock(
+            return_value=httpx.Response(
+                401,
+                text=f'{{"error":"{sentinel_body}"}}',
+                headers={
+                    "mcp-session-id": sentinel_session,
+                    "x-upstream-hint": sentinel_header,
+                },
+                request=httpx.Request("POST", leaked_request_url),
+            )
+        )
+        with pytest.raises(httpx.HTTPStatusError) as raw_exc:
+            await nested.fetch(self.RH_URL)
+        assert sentinel_query in str(raw_exc.value)
+
+        # Phase 2 — the full fallback path must not surface any of them.
+        nested._http_client.post = AsyncMock(
+            return_value=httpx.Response(
+                401,
+                text=f'{{"error":"{sentinel_body}"}}',
+                headers={
+                    "mcp-session-id": sentinel_session,
+                    "x-upstream-hint": sentinel_header,
+                },
+                request=httpx.Request("POST", leaked_request_url),
+            )
+        )
+        with caplog.at_level(logging.DEBUG, logger="ansible_know"):
+            with pytest.raises(AnsibleKnowError) as excinfo:
+                await fetch_redhat_doc(
+                    self.RH_URL, client=nested, http_client=mock_get_client,
+                )
+
+        for sentinel in sentinels:
+            assert sentinel not in str(excinfo.value)
+            assert sentinel not in caplog.text
+        # The transport failure is still identifiable by type, without its text.
+        assert "ConnectError" in str(excinfo.value)
+        await nested.close()
+
+    @pytest.mark.asyncio
+    async def test_attempt_logged_before_success(self, caplog):
+        """INFO attempt names public HTTP + GA guidance; success only after return."""
+        import logging
+
+        nested, _ = self._nested_client_returning(401)
+        mock_get_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_get_client.get = AsyncMock(
+            return_value=_html_response(self.ARTICLE_HTML, url=self.RH_URL)
+        )
+
+        with caplog.at_level(logging.INFO, logger="ansible_know"):
+            result = await fetch_redhat_doc(
+                self.RH_URL, client=nested, http_client=mock_get_client,
+            )
+
+        assert result["title"] == "Install containerized Ansible Automation Platform"
+        messages = [r.getMessage() for r in caplog.records]
+        attempts = [m for m in messages if "401" in m and "attempting" in m]
+        # 'served via' is unique to the success/provenance record — the
+        # attempt message deliberately never claims the fetch succeeded.
+        successes = [m for m in messages if "served via" in m]
+        assert len(attempts) == 1
+        assert any("public" in m.lower() for m in attempts)
+        assert any("README" in m or "GA" in m for m in attempts)
+        assert not any("success" in m.lower() or "served via" in m
+                       for m in attempts)
+        assert len(successes) == 1, "expected exactly one success record"
+        assert any("docs.redhat.com" in m for m in successes)
+        # The success record must come after the attempt record.
+        assert messages.index(successes[0]) > messages.index(attempts[0])
+
+    @pytest.mark.asyncio
+    async def test_no_success_log_when_fallback_fails(self, caplog):
+        import logging
+
+        nested, _ = self._nested_client_returning(401)
+        mock_get_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_get_client.get = AsyncMock(
+            return_value=_html_response("<html>denied</html>",
+                                        url=self.RH_URL, status_code=403)
+        )
+
+        with caplog.at_level(logging.INFO, logger="ansible_know"):
+            with pytest.raises(AnsibleKnowError):
+                await fetch_redhat_doc(
+                    self.RH_URL, client=nested, http_client=mock_get_client,
+                )
+
+        assert not any("served via" in r.getMessage().lower()
+                       for r in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_url_rejection_warning_remains(self, caplog):
+        """Existing URL-rejection fallback warning is unchanged."""
+        import logging
+
+        nested = AsyncMock()
+        nested.fetch = AsyncMock(
+            side_effect=AnsibleKnowError(
+                "MCP tool redhat_docs_fetch error: "
+                "Not a valid Red Hat Documentation link"
+            )
+        )
+        fallback_result = {
+            "content": "# Guide\n\nBody.",
+            "title": "Guide",
+            "tokens": 3,
+            "source_url": self.RH_URL,
+        }
+        with caplog.at_level(logging.INFO, logger="ansible_know"):
+            with patch(
+                "ansible_know.redhat_docs.fetch_redhat_doc_http",
+                new_callable=AsyncMock,
+                return_value=fallback_result,
+            ):
+                result = await fetch_redhat_doc(self.RH_URL, client=nested)
+
+        assert result == fallback_result
+        assert any(
+            "URL validation" in r.getMessage() or "rejected URL" in r.getMessage()
+            for r in caplog.records
+        )
 
 
 class TestCallToolIsError:

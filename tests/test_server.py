@@ -8,6 +8,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
+from ansible_know.errors import AnsibleKnowError
 from tests.conftest import (
     SAMPLE_MODULE_DOC,
     SAMPLE_MODULE_LIST,
@@ -3301,6 +3302,151 @@ class TestFetchDocCopDispatch:
         assert "error" in result
         mock_cop.assert_not_called()
         mock_rtd.assert_not_called()
+
+
+class TestFetchDocRedhatDispatch:
+    """fetch_doc routing: docs.redhat.com → nested client; validation first."""
+
+    RH_URL = (
+        "https://docs.redhat.com/en/documentation/"
+        "red_hat_ansible_automation_platform/2.7/install"
+    )
+
+    @pytest.mark.asyncio
+    async def test_invalid_url_rejected_before_any_backend(self):
+        """Non-allowlisted hosts must not reach the Red Hat or docs backends."""
+        from ansible_know.server import fetch_doc
+
+        with (
+            patch(
+                "ansible_know.redhat_docs.fetch_redhat_doc",
+                new_callable=AsyncMock,
+            ) as mock_rh,
+            patch(
+                "ansible_know.docs.fetch_doc_content",
+                new_callable=AsyncMock,
+            ) as mock_rtd,
+            patch(
+                "ansible_know.docs.fetch_cop_content",
+                new_callable=AsyncMock,
+            ) as mock_cop,
+        ):
+            result = await fetch_doc("https://evil.example/doc")
+        assert "error" in result
+        mock_rh.assert_not_called()
+        mock_rtd.assert_not_called()
+        mock_cop.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_redhat_url_dispatches_nested_client_from_shared_state(self):
+        from ansible_know.server import fetch_doc
+        from ansible_know.state import SharedState
+
+        shared = SharedState()
+        nested = AsyncMock()
+        shared.redhat_client = nested
+        ctx = _make_mock_ctx(None, shared)
+
+        fake = {
+            "content": "# Install\n\nSteps.",
+            "title": "Install",
+            "tokens": 4,
+            "source_url": self.RH_URL,
+        }
+        with patch(
+            "ansible_know.redhat_docs.fetch_redhat_doc",
+            new_callable=AsyncMock,
+            return_value=fake,
+        ) as mock_rh:
+            result = await fetch_doc(self.RH_URL, ctx=ctx)
+
+        assert result == fake
+        mock_rh.assert_awaited_once()
+        kwargs = mock_rh.await_args.kwargs
+        assert kwargs["url"] == self.RH_URL
+        assert kwargs["client"] is nested
+
+    @pytest.mark.asyncio
+    async def test_ansible_url_selects_docs_backend_not_redhat(self):
+        from ansible_know.server import fetch_doc
+
+        fake = {
+            "content": "# Lint rules\n",
+            "title": "Lint rules",
+            "tokens": 3,
+            "source_url": "https://docs.ansible.com/projects/lint/",
+        }
+        with (
+            patch(
+                "ansible_know.docs.fetch_doc_content",
+                new_callable=AsyncMock,
+                return_value=fake,
+            ) as mock_rtd,
+            patch(
+                "ansible_know.redhat_docs.fetch_redhat_doc",
+                new_callable=AsyncMock,
+            ) as mock_rh,
+        ):
+            result = await fetch_doc("https://docs.ansible.com/projects/lint/")
+        assert result == fake
+        mock_rtd.assert_awaited_once()
+        mock_rh.assert_not_called()
+
+
+class TestFetchDocMcpIsError:
+    """Wire-level isError behavior for the Red Hat fallback path (#300)."""
+
+    RH_URL = (
+        "https://docs.redhat.com/en/documentation/"
+        "red_hat_ansible_automation_platform/2.7/install"
+    )
+
+    @pytest.mark.asyncio
+    async def test_fallback_success_is_not_flagged(self):
+        from fastmcp import Client
+
+        from ansible_know.server import mcp
+
+        fake = {
+            "content": "# Install\n\nSteps.",
+            "title": "Install",
+            "tokens": 4,
+            "source_url": self.RH_URL,
+        }
+        with patch(
+            "ansible_know.redhat_docs.fetch_redhat_doc",
+            new_callable=AsyncMock,
+            return_value=fake,
+        ):
+            async with Client(mcp) as client:
+                res = await client.call_tool("fetch_doc", {"url": self.RH_URL})
+        assert not res.is_error
+        data = _extract_call_tool_data(res)
+        assert set(data.keys()) == {"content", "title", "tokens", "source_url"}
+
+    @pytest.mark.asyncio
+    async def test_auth_and_retrieval_failure_is_flagged_with_guidance(self):
+        from fastmcp import Client
+
+        from ansible_know.server import mcp
+
+        with patch(
+            "ansible_know.redhat_docs.fetch_redhat_doc",
+            new_callable=AsyncMock,
+            side_effect=AnsibleKnowError(
+                "Red Hat Docs MCP endpoint returned HTTP 401 and public HTML "
+                "retrieval also failed (HTTP 403). Connect the GA MCP server: "
+                "https://docs-mcp.api.redhat.com/mcp"
+            ),
+        ):
+            async with Client(mcp) as client:
+                res = await client.call_tool(
+                    "fetch_doc", {"url": self.RH_URL}, raise_on_error=False,
+                )
+        assert res.is_error
+        data = _extract_call_tool_data(res)
+        assert "https://docs-mcp.api.redhat.com/mcp" in data["error"]
+        assert json.loads(res.content[0].text) == res.structured_content
 
 
 class TestReviewPlaybookCopHint:

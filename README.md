@@ -333,6 +333,128 @@ url = https://galaxy.ansible.com/api/
 - Per-server env var overrides: `ANSIBLE_GALAXY_SERVER_{NAME}_{KEY}` (matches ansible-core behavior)
 - View configured servers via the `galaxy://servers` resource
 
+## Red Hat product documentation
+
+`fetch_doc` for `docs.redhat.com` URLs is served by a **deprecated nested MCP
+client** that sends no credentials, so the Red Hat Documentation MCP server
+(`https://docs-mcp.api.redhat.com/mcp`) rejects it with HTTP 401. When that
+happens, ansible-know tries the three-stage fallback:
+
+1. **Nested MCP fetch** (deprecated, unauthenticated) — rejected with HTTP 401
+   by the GA endpoint.
+2. **Public-HTML fallback** — an unauthenticated HTTP fetch of the same
+   `docs.redhat.com` page, converted from HTML to Markdown. A log line records
+   the fallback. This path usually works, but it is *not guaranteed*: some
+   runtimes (datacenter/filtered egress) cannot reach `docs.redhat.com`
+   directly, and HTML conversion can lose fidelity versus native Markdown
+   (large `html-single` books in particular).
+3. **Actionable failure** — if public retrieval also fails, the error explains
+   the cause (the MCP endpoint requires OAuth), includes the failure summary
+   (HTTP status or exception type — never raw upstream text or credentials),
+   and shows how to connect the GA server directly.
+
+`search_docs` with the `aap-2.5` / `aap-2.6` / `aap-2.7` sources searches
+**shipped local manifests** — they never touch the network and are unaffected.
+Other sources (ansible-core, ansible-lint, navigator, builder, creator,
+molecule, `cop-good-practices`) are also unaffected. Domain-style source names
+such as `source="docs.redhat.com"` are not built-in; use `docs://sources` to
+list valid keys.
+
+### Recommended: connect the GA MCP server directly
+
+For full fidelity (native Markdown, Red-Hat-maintained prompt-injection
+hardening), connect the GA MCP server in your AI client once. It uses
+Streamable HTTP with browser-based Red Hat SSO; your client handles sign-in
+and token refresh, and credentials are stored by the client — **no token env
+vars, exports, or pasting**.
+
+**Important:** connecting the GA server creates *separate* tools
+(`redhat_docs_search` / `redhat_docs_fetch`). It does **not** authenticate
+ansible-know's nested client or reroute its calls automatically; ask your
+agent to use the GA server's fetch tool for Red Hat pages.
+
+**OpenCode:**
+
+```bash
+opencode mcp add red-hat-documentation --url https://docs-mcp.api.redhat.com/mcp
+```
+
+Remote servers use OAuth by default and require an absolute URL. Run
+`opencode mcp list` to check the connection; if it shows *needs
+authentication*, open OpenCode, run `/mcps`, select the server, and sign in
+(or run `opencode mcp auth red-hat-documentation`).
+
+**Claude Code:**
+
+```bash
+claude mcp add --transport http --scope user red-hat-documentation \
+  https://docs-mcp.api.redhat.com/mcp
+claude mcp list   # verify; first use opens a Red Hat SSO browser window
+```
+
+**Codex** (`~/.codex/config.toml`; `auth = "oauth"` is the default):
+
+```toml
+[mcp_servers.red-hat-documentation]
+url = "https://docs-mcp.api.redhat.com/mcp"
+scopes = ["offline_access", "api.graphql"]
+```
+
+Then authenticate inside a session with `/mcp login red-hat-documentation`
+(Codex CLI ≥ 0.161.0), or run `codex mcp login red-hat-documentation` from a
+terminal.
+
+**Cursor** (Cursor Settings → Tools & MCP → Add Custom MCP → `mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "red-hat-documentation": {
+      "type": "streamable-http",
+      "url": "https://docs-mcp.api.redhat.com/mcp"
+    }
+  }
+}
+```
+
+**VS Code:** tools palette → *MCP: Add Server…* → *HTTP (HTTP or
+Server-Sent Events)* → enter the URL below as the Server URL and
+`red-hat-documentation` as the Server ID. VS Code generates an editor-managed
+`mcp.json` (workspace `.vscode/mcp.json`, or the user-profile file via
+*MCP: Open User Configuration*) with a different shape than Cursor — note
+`"servers"` and `"type": "http"`:
+
+```json
+{
+  "servers": {
+    "red-hat-documentation": {
+      "type": "http",
+      "url": "https://docs-mcp.api.redhat.com/mcp"
+    }
+  }
+}
+```
+
+Authoritative setup guides (per-client procedures, configuration schemas, and
+SSO behavior): [Red Hat Documentation MCP server — Get
+started](https://docs.redhat.com/en/documentation/mcp_server_for_red_hat_documentation/current),
+[OpenCode MCP servers](https://opencode.ai/v2/docs/mcp-servers/), and
+[VS Code MCP configuration reference](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration).
+
+Caveats: whether the GA server returns token counts comparable to ansible-know's
+`max_tokens` gating has not been established. The nested client's fetch does
+*not* inherit the GA server's hardening, and connecting it does not repair the
+auth-blocked `scripts/build_aap_manifests.py` rebuild path.
+
+### Deprecation timeline
+
+- **Now (0.14.0):** the nested MCP client is deprecated but still constructed;
+  `ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL` is deprecated but still honored (it does
+  not gain an auth header).
+- **Target 0.15/0.16 ([#301](https://github.com/leogallego/ansible-know-mcp/issues/301)):**
+  the nested client and the config constant are removed; `fetch_doc` keeps the
+  public-HTML fallback plus the GA-server guidance error permanently.
+
 ## Configuration
 
 | Environment Variable | Description | Default |
@@ -346,6 +468,7 @@ url = https://galaxy.ansible.com/api/
 | `ANSIBLE_KNOW_GALAXY_URL` | Galaxy API base URL | `https://galaxy.ansible.com` |
 | `ANSIBLE_KNOW_SKIP_UPDATE_CHECK` | Set to `1` to disable PyPI version check at startup | *(not set)* |
 | `ANSIBLE_KNOW_NO_PUBLIC_GALAXY` | Set to `1` to suppress auto-appending public Galaxy | *(not set)* |
+| `ANSIBLE_KNOW_REDHAT_DOCS_MCP_URL` | **Deprecated** (nested MCP client, see "Red Hat product documentation"). Still honored through the deprecation window; removed with the client in #301. Does not gain an auth header | Built-in endpoint |
 
 ## Upgrading
 

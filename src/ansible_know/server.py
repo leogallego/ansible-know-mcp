@@ -269,7 +269,12 @@ mcp = FastMCP(
         "(6) search_docs for conceptual guides with the matching source "
         "(ansible-core HOWTO, ansible-lint rules, aap-2.x product, "
         "cop-good-practices for CoP good practices / 'best practices' questions), "
-        "then fetch_doc to retrieve full content, "
+        "then fetch_doc to retrieve full content "
+        "(docs.redhat.com fetches use a public-HTML fallback when the deprecated "
+        "nested MCP client is rejected with HTTP 401; for full fidelity connect "
+        "the GA Red Hat Documentation MCP server https://docs-mcp.api.redhat.com/mcp "
+        "directly in your client — that does not authenticate ansible-know's nested "
+        "client), "
         "(7) generate_skill, generate_role_skill, or generate_plugin_skill for skill packages. "
         "Resources: server://version for version and upgrade status, "
         "galaxy://installed for session collections, "
@@ -871,6 +876,15 @@ async def fetch_doc(
     Use search_docs to discover relevant page URLs. Accepts docs.ansible.com,
     docs.redhat.com, or CoP good-practices raw GitHub README.adoc URLs from
     search_docs hits (not arbitrary raw.githubusercontent.com hosts).
+
+    docs.redhat.com URLs are fetched through a deprecated nested MCP client;
+    when its endpoint requires authentication (HTTP 401), an unauthenticated
+    public-HTML fallback of docs.redhat.com is attempted automatically. If
+    both paths fail, the error explains how to connect the GA Red Hat
+    Documentation MCP server (https://docs-mcp.api.redhat.com/mcp) directly
+    in your AI client — connecting it does not authenticate this nested
+    client. `search_docs` with the aap-2.5/aap-2.6/aap-2.7 sources uses
+    shipped local manifests and is unaffected.
     """
     logger.info("fetch_doc url=%r max_tokens=%r", url, max_tokens)
     try:
