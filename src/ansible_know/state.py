@@ -146,7 +146,9 @@ class SessionManager:
       background task to evict expired sessions.
     - **Shutdown cleanup**: ``close_all()`` is called once from the
       lifespan teardown so no session's temp dirs outlive the server
-      (#269).
+      (#269). It is **terminal**: afterwards ``get_or_create`` raises
+      and every session's manager drains in-flight installs before
+      deleting its temp dir.
 
     The ``collection_factory`` callable is injected by the caller
     (Orchestration layer) so this Foundation-layer module never
@@ -167,6 +169,7 @@ class SessionManager:
         self._lock = asyncio.Lock()
         self._session_ttl = session_ttl if session_ttl is not None else _get_session_ttl()
         self._max_sessions = max_sessions if max_sessions is not None else _get_max_sessions()
+        self._closed = False  # set by close_all(): terminal, no further sessions
 
     @property
     def session_ttl(self) -> int:
@@ -193,6 +196,14 @@ class SessionManager:
             return existing
         evicted: ServerState | None = None
         async with self._lock:
+            if self._closed:
+                # Terminal shutdown (#269): a session created after
+                # close_all() would never be drained, so its temp dirs would
+                # leak. Reject instead of registering an uncleanable session.
+                raise RuntimeError(
+                    "SessionManager is closed (server shutting down); "
+                    "no new sessions can be created."
+                )
             if handle in self._sessions:
                 self._last_accessed[handle] = now
                 return self._sessions[handle]
@@ -285,29 +296,40 @@ class SessionManager:
     async def close_all(self) -> int:
         """Remove every session and clean up its resources (#269).
 
-        Called once from the lifespan shutdown path. Mirrors the
-        existing pop-under-lock / cleanup-outside-lock idiom used by
-        ``remove_session`` and ``cleanup_stale_sessions``:
+        Called once from the lifespan shutdown path. **Terminal**: after
+        this returns, the manager is closed — ``get_or_create`` raises
+        :class:`RuntimeError`, so a session can never be created after the
+        shutdown drain (it would be uncleanable). The flag is set under the
+        lock together with the snapshot, so every concurrent ``get_or_create``
+        either registers *before* the snapshot (and is drained below) or is
+        rejected *after* it — no session is ever orphaned.
 
-        - snapshot the registry and clear it **under the lock**, so a
-          session created concurrently during shutdown can't be
-          orphaned;
-        - run each ``CollectionManager.cleanup()`` **outside** the lock
-          (cleanup can block on rmtree) with per-session error
-          isolation, so one failing session can't prevent the others
-          from being cleaned up.
+        Per-session cleanup mirrors the existing pop-under-lock /
+        cleanup-outside-lock idiom of ``remove_session`` and
+        ``cleanup_stale_sessions``:
 
-        Idempotent: the registry is empty afterwards and
-        ``CollectionManager.cleanup()`` clears its own tmp-dir
-        reference, so a second call is a no-op.
+        - snapshot the registry and clear it **under the lock**;
+        - for each session, run
+          ``CollectionManager.drain_and_cleanup()`` **outside** the lock:
+          it waits for any in-flight ``ansible-galaxy`` install (which
+          request cancellation cannot stop — it runs in an executor
+          thread) to stop writing, then deletes the temp dir, with
+          per-session error isolation so one failing session can't
+          prevent the others from being cleaned up.
+
+        Idempotent: the registry is empty afterwards and drained managers
+        are closed, so a second call is a no-op.
         """
         async with self._lock:
+            self._closed = True
             states = list(self._sessions.values())
             self._sessions.clear()
             self._last_accessed.clear()
         for state in states:
             try:
-                state.collection_manager.cleanup()
+                # Shutdown-safe: wait for the session's in-flight installer
+                # to stop writing before deleting its temp dir (#269).
+                state.collection_manager.drain_and_cleanup()
             except Exception:
                 logger.warning(
                     "Session cleanup failed during shutdown", exc_info=True

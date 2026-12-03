@@ -255,10 +255,14 @@ async def app_lifespan(server):
             # Deterministic session cleanup at shutdown (#269): drop
             # every live session's temp dirs instead of leaving them
             # anchored by the module-global _session_manager for the
-            # process lifetime.
-            await sessions.close_all()
-            if shared.redhat_client is not None:
-                await shared.redhat_client.close()
+            # process lifetime. The try/finally guarantees the shared
+            # client is still closed if the drain propagates (e.g.
+            # cancellation mid-drain) while preserving that propagation.
+            try:
+                await sessions.close_all()
+            finally:
+                if shared.redhat_client is not None:
+                    await shared.redhat_client.close()
 
 mcp = FastMCP(
     name="Ansible Know",

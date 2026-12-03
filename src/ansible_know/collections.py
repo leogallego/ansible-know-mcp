@@ -123,9 +123,15 @@ class CollectionManager:
         self._install_locks: dict[str, threading.Lock] = {}
         self._locks_lock = threading.Lock()
         self._install_gate = threading.Lock()  # serializes all ansible-galaxy subprocess calls
+        self._closed = False  # set by drain_and_cleanup(): terminal, no further installs
 
     def _get_or_create_tmpdir(self) -> str:
         with self._locks_lock:
+            if self._closed:
+                raise CollectionInstallError(
+                    "Collection manager is closed (server shutting down); "
+                    "no further collection installs are possible."
+                )
             if self._tmp_dir is None:
                 self._tmp_dir = tempfile.TemporaryDirectory(prefix="ansible_know_")
             return self._tmp_dir.name
@@ -173,6 +179,14 @@ class CollectionManager:
             env.setdefault("ANSIBLE_LOCAL_TMP", tempfile.gettempdir())
 
             with self._install_gate:
+                if self._closed:
+                    # Closed while this caller was queued on the gate (or on
+                    # its per-FQCN lock): abort before running any subprocess.
+                    # The tmpdir creation above was either rejected or will be
+                    # (re)deleted by drain_and_cleanup's cleanup().
+                    raise CollectionInstallError(
+                        f"Server is shutting down; install of {collection_fqcn} aborted."
+                    )
                 try:
                     result = subprocess.run(
                         cmd,
@@ -242,3 +256,38 @@ class CollectionManager:
                 self._tmp_dir = None
             self._installed.clear()
             self._install_locks.clear()
+
+    def drain_and_cleanup(self) -> None:
+        """Wait for any in-flight install to stop writing, then clean up.
+
+        Shutdown-safe cleanup used by ``SessionManager.close_all()`` (#269).
+        Plain ``cleanup()`` must never run while an ``ansible-galaxy``
+        subprocess is still writing into the temp directory: the subprocess
+        would recreate its ``-p`` target, leaving an untracked, unowned
+        ``ansible_know_*`` directory behind (and the manager would no longer
+        be registered anywhere to clean it).
+
+        The handshake with installers is deterministic via ``_install_gate``,
+        which covers the entire ``subprocess.run`` window:
+
+        - an installer currently inside the gate finishes writing before we
+          acquire the gate and delete;
+        - an installer queued on the gate (or on a per-FQCN lock) either
+          acquires the gate *before* us — and thus finishes writing before
+          our cleanup — or *after* us, sees ``_closed`` inside the gate, and
+          aborts before running any subprocess;
+        - a caller that has not yet reached ``_get_or_create_tmpdir()`` is
+          rejected by the closed check there.
+
+        This blocks the calling thread until any in-flight install completes
+        (bounded by the 120s subprocess timeout). Acceptable on the shutdown
+        path; eviction paths intentionally keep using plain ``cleanup()``.
+
+        After this returns the manager is closed: ``ensure_collection`` and
+        ``_get_or_create_tmpdir`` raise :class:`CollectionInstallError`, so
+        no post-shutdown work can recreate the temp directory. Idempotent.
+        """
+        with self._locks_lock:
+            self._closed = True
+        with self._install_gate:
+            self.cleanup()

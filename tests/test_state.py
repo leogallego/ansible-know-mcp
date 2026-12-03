@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from ansible_know.collections import CollectionManager
+from ansible_know.errors import CollectionInstallError
 from ansible_know.state import (
     DEFAULT_HANDLE,
     LifespanContext,
@@ -253,6 +254,138 @@ class TestSessionManager:
         await mgr.get_or_create("s1")
         await mgr.remove_session("s1")
         assert await mgr.close_all() == 0
+
+    @pytest.mark.asyncio
+    async def test_get_or_create_after_close_all_raises(self):
+        """Terminal shutdown (#269 review): a session created after the
+        drain would never be cleaned, so creation is rejected."""
+        mgr = SessionManager(SharedState(), collection_factory=CollectionManager)
+        await mgr.get_or_create("s1")
+        await mgr.close_all()
+        with pytest.raises(RuntimeError, match="closed"):
+            await mgr.get_or_create("late")
+
+    @pytest.mark.asyncio
+    async def test_close_all_drains_in_flight_install_before_cleanup(self):
+        """Regression (#269 review, Critical): an executor install running
+        at shutdown keeps writing after its request coroutine is cancelled —
+        close_all must wait for it to stop before deleting its temp dir,
+        then reject further installs. Deterministic and network-free: the
+        worker thread models the un-cancellable executor installer, holding
+        the install gate exactly like the real subprocess window."""
+        import os
+        import threading
+
+        mgr = SessionManager(SharedState(), collection_factory=CollectionManager)
+        state = await mgr.get_or_create("s1")
+        cm = state.collection_manager
+        tmp_path = cm._get_or_create_tmpdir()
+
+        entered = threading.Event()
+        release = threading.Event()
+
+        def fake_install():
+            # Same lock the real ensure_collection holds while its
+            # ansible-galaxy subprocess writes into tmp_path.
+            with cm._install_gate:
+                entered.set()
+                release.wait(10)
+
+        installer = threading.Thread(target=fake_install)
+        installer.start()
+        assert entered.wait(10)
+
+        close_result: dict[str, int] = {}
+        closed = threading.Event()
+
+        def run_close():
+            # Own event loop: models the lifespan teardown running while
+            # the (already cancelled) request's executor work continues.
+            close_result["count"] = asyncio.run(mgr.close_all())
+            closed.set()
+
+        closer = threading.Thread(target=run_close)
+        closer.start()
+
+        # While the installer holds the gate, close_all must still be
+        # waiting — it cannot complete, and the temp dir must be intact.
+        # Both assertions are deterministic: the gate is held until
+        # release.set(), and correct close_all cannot reach cleanup before
+        # acquiring it.
+        closer.join(timeout=1.0)
+        assert closer.is_alive(), "close_all must block on the in-flight install"
+        assert not closed.is_set()
+        assert os.path.isdir(tmp_path), "temp dir must not be deleted mid-install"
+
+        release.set()
+        installer.join(10)
+        closer.join(10)
+        assert not closer.is_alive(), "close_all should finish once the installer stops"
+        assert close_result["count"] == 1
+        assert os.path.isdir(tmp_path) is False, (
+            "temp dir must be deleted after the installer stopped writing"
+        )
+        assert cm._closed
+
+        # Post-drain rejection (sync calls — no event loop needed):
+        with pytest.raises(CollectionInstallError, match="closed"):
+            cm._get_or_create_tmpdir()
+        with pytest.raises(CollectionInstallError, match="shutting down"):
+            cm.ensure_collection("community.general")
+
+    @pytest.mark.asyncio
+    async def test_close_all_cleanup_runs_outside_lock(self):
+        """Session cleanup must not hold the session registry lock (#269):
+        rmtree can block, and holding the asyncio lock would stall
+        concurrent registry access during shutdown."""
+        mgr = SessionManager(SharedState(), collection_factory=CollectionManager)
+        state = await mgr.get_or_create("s1")
+        original_cleanup = state.collection_manager.cleanup
+        lock_states: list[bool] = []
+
+        def spy_cleanup():
+            lock_states.append(mgr._lock.locked())
+            original_cleanup()
+
+        state.collection_manager.cleanup = spy_cleanup
+        await mgr.close_all()
+        assert lock_states == [False]
+
+    @pytest.mark.asyncio
+    async def test_close_all_isolates_non_oserror_failures(self):
+        """Any Exception (not just OSError) from one session's cleanup must
+        not prevent the others (#269 review) — e.g. narrowing the except
+        clause would be caught here."""
+        mgr = SessionManager(SharedState(), collection_factory=CollectionManager)
+        state_a = await mgr.get_or_create("s-a")
+        state_b = await mgr.get_or_create("s-b")
+        state_a.collection_manager.cleanup = MagicMock(
+            side_effect=RuntimeError("unexpected")
+        )
+        state_b.collection_manager.cleanup = MagicMock()
+
+        count = await mgr.close_all()
+
+        assert count == 2
+        state_b.collection_manager.cleanup.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_close_all_warning_includes_traceback(self, caplog):
+        """The per-session isolation warning must carry exc_info so the
+        failure is diagnosable from logs (#269 review)."""
+        import logging
+
+        mgr = SessionManager(SharedState(), collection_factory=CollectionManager)
+        state = await mgr.get_or_create("s1")
+        state.collection_manager.cleanup = MagicMock(side_effect=OSError("rmtree failed"))
+
+        with caplog.at_level(logging.WARNING, logger="ansible_know.state"):
+            await mgr.close_all()
+
+        records = [r for r in caplog.records if "Session cleanup failed" in r.message]
+        assert len(records) == 1
+        assert records[0].exc_info is not None
+        assert records[0].exc_info[0] is OSError
 
     @pytest.mark.asyncio
     async def test_on_version_update_with_none(self):

@@ -369,3 +369,89 @@ class TestGalaxyErrorExtraction:
         ]
         assert warning_records, "full stderr must be logged for diagnosis"
         assert "pip Ansible package" in warning_records[0].getMessage()
+
+
+class TestDrainAndCleanup:
+    """Shutdown-safe cleanup: drain in-flight installs before deleting (#269)."""
+
+    def test_rejects_installs_after_close(self, mgr):
+        """After drain_and_cleanup, no install can start — a queued
+        executor task must fail fast instead of recreating the temp dir."""
+        mgr._get_or_create_tmpdir()
+        mgr.drain_and_cleanup()
+        with pytest.raises(CollectionInstallError, match="closed"):
+            mgr._get_or_create_tmpdir()
+        with pytest.raises(CollectionInstallError, match="shutting down"):
+            mgr.ensure_collection("community.general")
+
+    def test_drain_blocks_until_in_flight_install_releases_gate(self, mgr):
+        """Deterministic handshake: while an installer holds the gate,
+        drain_and_cleanup must block and the temp dir must stay intact;
+        once the installer stops, the dir is deleted and the manager is
+        closed."""
+        import os
+
+        tmp_path = mgr._get_or_create_tmpdir()
+        entered = threading.Event()
+        release = threading.Event()
+        holder: dict = {}
+
+        def blocked_run(*args, **kwargs):
+            entered.set()
+            release.wait(10)
+            return _make_subprocess_result(returncode=1, stderr="boom")
+
+        def run_install():
+            with patch("ansible_know.collections._find_ansible_galaxy", return_value="/usr/bin/ansible-galaxy"):
+                with patch("subprocess.run", side_effect=blocked_run):
+                    try:
+                        mgr.ensure_collection("netbox.netbox")
+                    except Exception as exc:  # noqa: BLE001 — asserted below
+                        holder["error"] = exc
+
+        t = threading.Thread(target=run_install)
+        t.start()
+        assert entered.wait(10)
+
+        drained = threading.Event()
+
+        def run_drain():
+            mgr.drain_and_cleanup()
+            drained.set()
+
+        td = threading.Thread(target=run_drain)
+        td.start()
+
+        # While the installer holds the gate, drain cannot complete and the
+        # temp dir must be intact (deterministic: gate held until release).
+        td.join(timeout=1.0)
+        assert td.is_alive(), "drain must block on the in-flight install"
+        assert not drained.is_set()
+        assert os.path.isdir(tmp_path), "temp dir must not be deleted mid-install"
+
+        release.set()
+        t.join(10)
+        td.join(10)
+        assert not td.is_alive(), "drain should finish once the installer stops"
+        assert drained.is_set()
+        assert mgr._closed
+        assert not os.path.isdir(tmp_path)
+        assert isinstance(holder.get("error"), CollectionInstallError)
+
+    def test_is_idempotent(self, mgr):
+        mgr._get_or_create_tmpdir()
+        mgr.drain_and_cleanup()
+        mgr.drain_and_cleanup()  # second call: closed already set, cleanup no-op
+        assert mgr._closed
+        assert mgr._tmp_dir is None
+
+    def test_plain_cleanup_keeps_manager_usable(self, mgr):
+        """Deliberate scope: eviction paths (remove_session/TTL/LRU) keep
+        using plain cleanup(), whose semantics are unchanged — only the
+        shutdown path (drain_and_cleanup) closes the manager."""
+        mgr._get_or_create_tmpdir()
+        mgr.cleanup()
+        assert not mgr._closed
+        # A later tmpdir request still works (creates a fresh dir)
+        assert mgr._get_or_create_tmpdir()
+        mgr.cleanup()

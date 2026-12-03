@@ -238,6 +238,34 @@ class TestLifespanShutdown:
         assert not os.path.isdir(tmp_path)
 
     @pytest.mark.asyncio
+    async def test_lifespan_teardown_closes_client_even_if_close_all_raises(
+        self, monkeypatch
+    ):
+        """Teardown hardening (#269 review): close_all's per-session
+        isolation covers Exceptions, but a BaseException (e.g. cancellation)
+        can still propagate from the drain — the shared client must then be
+        closed by the finally, while the exception keeps propagating."""
+        from unittest.mock import AsyncMock
+
+        from fastmcp import Client
+
+        from ansible_know.redhat_docs import RedHatDocsClient
+        from ansible_know.server import mcp
+        from ansible_know.state import SessionManager
+
+        close_all_mock = AsyncMock(side_effect=RuntimeError("drain boom"))
+        monkeypatch.setattr(SessionManager, "close_all", close_all_mock)
+        client_close_mock = AsyncMock()
+        monkeypatch.setattr(RedHatDocsClient, "close", client_close_mock)
+
+        with pytest.raises(RuntimeError, match="drain boom"):
+            async with Client(mcp):
+                pass
+
+        close_all_mock.assert_awaited_once()
+        client_close_mock.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_lifespan_teardown_is_safe_with_no_sessions(self):
         from fastmcp import Client
 
