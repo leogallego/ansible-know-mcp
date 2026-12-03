@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-03
+
 ### Changed
 
 - Tools now declare explicit MCP `openWorldHint` annotations (#261): the 14 network-reaching tools (Galaxy search/doc/role lookup and the doc/generate tools' automatic Galaxy fallbacks, Red Hat / ansible.com docs retrieval, `ansible-galaxy` installs) declare `openWorldHint: true`, and the 8 local-only tools (local ansible-doc search, collection manifest, skill listing/reading, packaging, cache clearing) declare `openWorldHint: false`. Previously the field was omitted everywhere, which the MCP protocol defaults to `true` — so clients could not recognize the local-only tools as closed-world.
+- Deterministic session cleanup at lifespan shutdown (#269): every live session's temp directory is drained at shutdown instead of remaining anchored by the module-global session manager for the process lifetime; in-flight installs are serialized with the shutdown drain, and drain failures propagate rather than being swallowed (#308, #311)
 
 ### Removed
 
