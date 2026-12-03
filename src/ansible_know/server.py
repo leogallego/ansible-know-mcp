@@ -642,7 +642,7 @@ async def search_plugins(
         return _tool_error(exc, "search_plugins", namespace)
 
 
-@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True, open_world_hint=True))
 async def get_module_doc(
     module_name: Annotated[str, "Fully-qualified collection name (e.g. 'ansible.builtin.copy')"],
     collection_handle: Annotated[
@@ -684,7 +684,7 @@ async def get_module_doc(
         return _tool_error(exc, "get_module_doc", extract_collection_fqcn(module_name))
 
 
-@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True, open_world_hint=True))
 async def get_role_doc(
     role_name: Annotated[str, "Fully-qualified role name (e.g. 'fedora.linux_system_roles.timesync')"],
     collection_handle: Annotated[
@@ -728,7 +728,7 @@ async def get_role_doc(
 # so it deliberately takes NO collection_handle and works on remote without one —
 # lets clients discover collections before installing. The collection-touching tools
 # DO require a handle for per-client isolation (see _resolve_handle).
-@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True, open_world_hint=True))
 async def get_standalone_role_doc(
     role_name: Annotated[
         str,
@@ -763,7 +763,7 @@ async def get_standalone_role_doc(
         return _tool_error(exc, "get_standalone_role_doc")
 
 
-@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True, open_world_hint=True))
 async def get_plugin_doc(
     plugin_name: Annotated[str, "Fully-qualified plugin name (e.g. 'netbox.netbox.nb_lookup')"],
     plugin_type: Annotated[
@@ -808,7 +808,7 @@ async def get_plugin_doc(
         return _tool_error(exc, "get_plugin_doc", extract_collection_fqcn(plugin_name))
 
 
-@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True, open_world_hint=True))
 async def search_docs(
     query: Annotated[str, "Search term to match against documentation titles, summaries, and topics"],
     source: Annotated[
@@ -858,7 +858,7 @@ async def search_docs(
         return _tool_error(exc, "search_docs")
 
 
-@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True, open_world_hint=True))
 async def fetch_doc(
     url: Annotated[
         str,
@@ -919,7 +919,7 @@ async def fetch_doc(
 
 # Discovery tool: no collection_handle — reads only shared galaxy_servers config,
 # works on remote without one (see get_standalone_role_doc for the full rationale).
-@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True, open_world_hint=True))
 async def search_collections(
     query: Annotated[str, "Search keyword (e.g., 'netbox', 'cisco ios', 'vmware')"],
     tags: Annotated[str | None, "Optional comma-separated Galaxy tags to filter (e.g., 'networking,cloud')"] = None,
@@ -963,7 +963,7 @@ async def search_collections(
 
 # Discovery tool: no collection_handle — reads only shared galaxy_servers config,
 # works on remote without one (see get_standalone_role_doc for the full rationale).
-@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True, open_world_hint=True))
 async def search_standalone_roles(
     query: Annotated[str, "Search keyword for Galaxy standalone/legacy roles (keywords search)"],
     tags: Annotated[
@@ -1121,7 +1121,7 @@ async def get_collection_manifest(
         return _tool_error(exc, "get_collection_manifest", collection_namespace)
 
 
-@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True))
+@_mcp_tool(annotations=ToolAnnotations(readOnlyHint=True, open_world_hint=True))
 async def get_collection_docs(
     collection_namespace: Annotated[str, "Collection namespace (e.g. 'netbox.netbox')"],
     version: Annotated[str | None, "Optional version (e.g. '3.23.0'). If omitted, uses latest."] = None,
@@ -1165,7 +1165,11 @@ async def get_collection_docs(
         return _tool_error(exc, "get_collection_docs", collection_namespace)
 
 
-@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True, readOnlyHint=False, destructiveHint=False))
+@_mcp_tool(
+    annotations=ToolAnnotations(
+        idempotentHint=True, readOnlyHint=False, destructiveHint=False, open_world_hint=True
+    )
+)
 async def ensure_collection(
     collection_namespace: Annotated[str, "Collection namespace (e.g. 'netbox.netbox')"],
     version: Annotated[
@@ -1297,7 +1301,7 @@ async def get_skill(
         return _tool_error(exc, "get_skill")
 
 
-@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True))
+@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True, open_world_hint=True))
 async def generate_skill(
     module_name: Annotated[str, "Fully-qualified module name (e.g. 'ansible.builtin.copy')"],
     install_to: Annotated[
@@ -1365,7 +1369,7 @@ async def generate_skill(
         return _tool_error(exc, "generate_skill", extract_collection_fqcn(module_name))
 
 
-@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True))
+@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True, open_world_hint=True))
 async def generate_role_skill(
     role_name: Annotated[str, "Fully-qualified role name (e.g. 'fedora.linux_system_roles.timesync')"],
     install_to: Annotated[
@@ -1432,7 +1436,7 @@ async def generate_role_skill(
         return _tool_error(exc, "generate_role_skill", extract_collection_fqcn(role_name))
 
 
-@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True))
+@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True, open_world_hint=True))
 async def generate_plugin_skill(
     plugin_name: Annotated[str, "Fully-qualified plugin name (e.g. 'netbox.netbox.nb_lookup')"],
     plugin_type: Annotated[
@@ -1507,7 +1511,7 @@ async def generate_plugin_skill(
         return _tool_error(exc, "generate_plugin_skill", extract_collection_fqcn(plugin_name))
 
 
-@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True))
+@_mcp_tool(annotations=ToolAnnotations(idempotentHint=True, open_world_hint=True))
 async def generate_collection_skills(
     collection_namespace: Annotated[str, "Collection namespace (e.g. 'netbox.netbox')"],
     install_to: Annotated[
