@@ -180,7 +180,49 @@ Run and record output in a follow-up comment on #301 (or amend this memo):
 Items 1–5 are unauthenticated and carry no credential-handling risk;
 item 6 is optional and manual.
 
-## 6. Open questions
+## 6. Verification results (recorded 2026-12-03, desktop browser + curl, residential network)
+
+Checklist items 1–4 were executed from a residential macOS runtime using
+(1) plain `curl` with a browser user-agent and (2) a real Chromium browser
+(no sign-in). Results:
+
+| # | Probe | Result |
+|---|---|---|
+| 1 | `curl` (browser UA) → landing page | **403** — Akamai bot protection (`errors.edgesuite.net` Access Denied); `robots.txt` also 403 to curl |
+| 1b | Real Chromium, anonymous, same URL | **200** — page renders fully without any sign-in |
+| 2 | Embedded data in served HTML | **`categoryTitles` present** in every version's landing HTML, as SvelteKit devalue-serialized state alongside `toc`, `breadcrumbs`, `pageDescription`; entry objects carry `{name, description, weight, url, translations}` and categories carry ordered title lists — structurally equivalent to what `_parse_landing_json` consumed |
+| 3 | Clean JSON endpoint | SvelteKit's `/{version}/__data.json` convention exists but is **also Akamai-blocked to non-browser clients**; no unauthenticated plain-HTTP JSON source found |
+| 4 | Same source for all three versions | **Confirmed** — 2.5, 2.6, and 2.7 landing pages all embed `categoryTitles` (verified in-browser) |
+| 5 | robots.txt crawl rules | Unverifiable via curl (403); no crawl-rule basis found to distinguish browser from script access |
+| 6 | GA-server landing-page fetch (Option B viability) | Not exercised (requires interactive SSO) — remains open |
+
+**Interpretation — Option A is confirmed at the content level, with one
+operational constraint:** the landing data is publicly available
+anonymously, but Akamai's bot management (TLS fingerprinting) rejects
+plain-HTTP clients — including from a residential IP with a browser
+user-agent. Consequences for implementation:
+
+- The rebuild fetch must execute in a **real browser context** (e.g.
+  Playwright at build time) or from a page saved by a human browser
+  session; `httpx`-style fetching will not work.
+- This is acceptable: the rebuild is build-time-only, run rarely
+  (~2×/year), by a developer — not in CI, not at runtime.
+- Note for Track 1 (runtime fallback, #300): the same Akamai blocking
+  means the runtime public-HTML fallback may 403 from some networks even
+  with a browser-like UA. That path already degrades gracefully into GA
+  guidance; this memo does not change it.
+- Parser implication: the embedded state is SvelteKit **devalue** format
+  (index-based), not plain JSON. The #301 implementation needs a small
+  devalue parser (or a fixture captured via Playwright's DOM access) —
+  verify round-trip fidelity against one version before switching all
+  three.
+
+**Net effect on the recommendation (§4):** unchanged — proceed with
+Option A, now with the fetch strategy pinned to a browser-context
+extraction and the parser pinned to devalue. Option C remains the floor
+if the devalue shape proves unstable.
+
+## 7. Open questions
 
 - **Q1:** Does the public landing source distinguish AAP versions the way
   `categoryTitles` does, or merge them? Affects the parser's shape.
