@@ -297,6 +297,21 @@ class TestSessionManager:
 
         close_result: dict[str, int] = {}
         closed = threading.Event()
+        real_gate = cm._install_gate
+        reached_gate = threading.Event()
+
+        class _RecordingGate:
+            """Pins that close_all actually reached its gate acquisition —
+            an unscheduled closer would otherwise also look 'alive'."""
+
+            def __enter__(self):
+                reached_gate.set()
+                return real_gate.__enter__()
+
+            def __exit__(self, *exc_info):
+                return real_gate.__exit__(*exc_info)
+
+        cm._install_gate = _RecordingGate()
 
         def run_close():
             # Own event loop: models the lifespan teardown running while
@@ -305,22 +320,25 @@ class TestSessionManager:
             closed.set()
 
         closer = threading.Thread(target=run_close)
-        closer.start()
-
-        # While the installer holds the gate, close_all must still be
-        # waiting — it cannot complete, and the temp dir must be intact.
-        # Both assertions are deterministic: the gate is held until
-        # release.set(), and correct close_all cannot reach cleanup before
-        # acquiring it.
-        closer.join(timeout=1.0)
-        assert closer.is_alive(), "close_all must block on the in-flight install"
-        assert not closed.is_set()
-        assert os.path.isdir(tmp_path), "temp dir must not be deleted mid-install"
-
-        release.set()
-        installer.join(10)
-        closer.join(10)
-        assert not closer.is_alive(), "close_all should finish once the installer stops"
+        try:
+            closer.start()
+            # While the installer holds the gate, close_all must still be
+            # waiting — it cannot complete, and the temp dir must be intact.
+            # Both assertions are deterministic: the gate is held until
+            # release.set(), and correct close_all cannot reach cleanup
+            # before acquiring it.
+            closer.join(timeout=1.0)
+            assert reached_gate.is_set(), "close_all never reached its gate acquisition"
+            assert closer.is_alive(), "close_all must block on the in-flight install"
+            assert not closed.is_set()
+            assert os.path.isdir(tmp_path), "temp dir must not be deleted mid-install"
+        finally:
+            release.set()
+            installer.join(10)
+            closer.join(10)
+            assert not installer.is_alive()
+            assert not closer.is_alive(), "close_all should finish once the installer stops"
+        assert closed.is_set()
         assert close_result["count"] == 1
         assert os.path.isdir(tmp_path) is False, (
             "temp dir must be deleted after the installer stopped writing"
@@ -379,11 +397,14 @@ class TestSessionManager:
         state = await mgr.get_or_create("s1")
         state.collection_manager.cleanup = MagicMock(side_effect=OSError("rmtree failed"))
 
-        with caplog.at_level(logging.WARNING, logger="ansible_know.state"):
+        # The emitting logger is the package-level 'ansible_know' — level
+        # must be set on it, not on a child (#269 re-review).
+        with caplog.at_level(logging.WARNING, logger="ansible_know"):
             await mgr.close_all()
 
         records = [r for r in caplog.records if "Session cleanup failed" in r.message]
         assert len(records) == 1
+        assert records[0].levelno == logging.WARNING
         assert records[0].exc_info is not None
         assert records[0].exc_info[0] is OSError
 

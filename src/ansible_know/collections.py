@@ -159,6 +159,13 @@ class CollectionManager:
             lock = self._install_locks[collection_fqcn]
 
         with lock:
+            if self._closed:
+                # Terminal shutdown (#269): even the cached-success fast path
+                # below must not report an already-deleted collection as
+                # installed after drain_and_cleanup().
+                raise CollectionInstallError(
+                    f"Server is shutting down; install of {collection_fqcn} aborted."
+                )
             current = self._installed.get(collection_fqcn)
             if current and (not version or current == version):
                 return {
@@ -218,8 +225,14 @@ class CollectionManager:
                         )
                     )
 
-            installed_version = _parse_version(result.stdout, collection_fqcn, tmpdir)
-            self._installed[collection_fqcn] = installed_version
+                # Version parsing and cache publication stay INSIDE the gate
+                # (#269 re-review): _parse_version reads files under tmpdir,
+                # and the cache write must be serialized with shutdown —
+                # otherwise drain_and_cleanup could delete the dir and clear
+                # the cache between subprocess completion and publication,
+                # and the late write would repopulate a closed manager.
+                installed_version = _parse_version(result.stdout, collection_fqcn, tmpdir)
+                self._installed[collection_fqcn] = installed_version
 
             if previous_version and previous_version != installed_version:
                 message = (
@@ -268,10 +281,12 @@ class CollectionManager:
         be registered anywhere to clean it).
 
         The handshake with installers is deterministic via ``_install_gate``,
-        which covers the entire ``subprocess.run`` window:
+        which covers the entire install tail — the ``subprocess.run`` window
+        *plus* version parsing and cache publication:
 
-        - an installer currently inside the gate finishes writing before we
-          acquire the gate and delete;
+        - an installer currently inside the gate finishes writing *and
+          publishing its resolved version* before we acquire the gate and
+          delete;
         - an installer queued on the gate (or on a per-FQCN lock) either
           acquires the gate *before* us — and thus finishes writing before
           our cleanup — or *after* us, sees ``_closed`` inside the gate, and
