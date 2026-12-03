@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-03
+
+### Changed
+
+- Refreshed shipped documentation manifests (ansible-core, ansible-lint, ansible-navigator, ansible-builder, ansible-creator, molecule) from upstream documentation; entry counts preserved with updated summaries and paths (#253)
+- Manifest-builder pipeline is resilient: transient fetch failures retry with exponential backoff and jitter, and manifest files are published atomically (write-to-temp + rename) so an interrupted build never leaves a truncated manifest behind (#284)
+- Galaxy discovery and connection errors now carry typed, credential-safe provenance (`Last request error: ReadTimeout.`): the exception *type* name is recorded — never its message text, which can embed header values or URL-embedded tokens — on both the v3 and v1 clients, and it survives MCP aggregation and tool serialization so genuine upstream timeouts remain distinguishable after discovery (#298)
+- CI stability: the unit suite is hermetic (a two-layer DNS guard aborts and then fails in teardown any test that resolves an external hostname — #295), and the `network (advisory)` job soft-skips genuine upstream timeouts via provenance-based classification (exception chain only, never traceback text; `AssertionError` and `PoolTimeout` always stay visible) with a skip-majority safeguard so a total upstream outage cannot report as clean (#297)
+
 ## [0.13.0] - 2026-12-01
 
 ### Changed

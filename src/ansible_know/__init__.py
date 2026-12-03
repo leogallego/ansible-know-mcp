@@ -1,3 +1,3 @@
 """Ansible Know MCP Server."""
 
-__version__ = "0.1.0"
+__version__ = "0.13.1"
